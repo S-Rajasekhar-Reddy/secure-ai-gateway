@@ -4,8 +4,10 @@ Handlers depend only on Starlette types (FastAPI is built on Starlette), so the 
 mounted by the FastAPI app in `app.py` and by a plain Starlette app in `asgi.py`.
 
 Request path for /v1/chat/completions and /v1/completions:
-    request id -> API key -> content type + size limit -> parse JSON -> model allowed for tenant?
-    -> route to upstream -> forward a re-serialized body with fresh headers -> stream the response back
+    request id -> API key -> requests/min -> content type + size limit -> parse JSON
+    -> model allowed for tenant? -> max_tokens policy -> tokens/min (reserve estimate)
+    -> route to upstream -> forward a re-serialized body with fresh headers
+    -> stream the response back -> settle tokens from the response's usage
 """
 from __future__ import annotations
 
@@ -24,23 +26,36 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .auth import KeyStore
-from .config import GatewayConfig, Tenant
+from .config import GatewayConfig, Route, Tenant
 from .errors import GatewayError
+from .ratelimit import Backend, MemoryBackend, RateLimiter
 
 log = logging.getLogger("gateway.access")
+errlog = logging.getLogger("gateway.error")
 
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # Response headers worth passing back from the upstream. Everything else (server, hop-by-hop, length
 # that no longer matches) is dropped.
 _PASS_BACK = ("content-type", "cache-control")
+# Upstream statuses replaced by a generic 502: server errors can carry internals (paths, CUDA errors),
+# and 401/403 mean the gateway's upstream credentials are wrong, not the caller's key.
+_HIDE_UPSTREAM_STATUS = frozenset({401, 403})
+# Non-streamed responses are copied into a buffer up to this size to read `usage`. Beyond it, the
+# token estimate stands.
+_USAGE_BUFFER_MAX = 1_048_576
+# Streamed responses are parsed event by event; if no event boundary appears within this many bytes,
+# parsing stops and the rest is passed through untouched.
+_SSE_EVENT_MAX = 65_536
 
 
 class Gateway:
     """Everything a handler needs: config, key store, one HTTP client per upstream."""
 
-    def __init__(self, cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None,
+                 limiter_backend: Backend | None = None) -> None:
         self.cfg = cfg
         self.keys = KeyStore(cfg)
+        self.limiter = RateLimiter(cfg, limiter_backend or MemoryBackend())
         self._transport = transport
         self.clients: dict[str, httpx.AsyncClient] = {}
 
@@ -76,10 +91,12 @@ def lifespan_for(gw: Gateway):
 
 # ---------------------------------------------------------------- helpers
 
-def _request_id(request: Request) -> str:
-    rid = request.headers.get("x-request-id", "")
-    # Accept a caller's id only if it is safe to log; otherwise mint one (stops log injection).
-    return rid if _SAFE_REQUEST_ID.match(rid) else uuid.uuid4().hex
+def _request_ids(request: Request) -> tuple[str, str | None]:
+    """(gateway id, caller's id). The gateway always mints its own id: it is forwarded to vLLM (which
+    uses it as its internal request id), so caller-chosen ids could collide across tenants. The caller's
+    id is kept only for the log, and only if it is safe to log (stops log injection)."""
+    client = request.headers.get("x-request-id", "")
+    return uuid.uuid4().hex, (client if _SAFE_REQUEST_ID.match(client) else None)
 
 
 def _access_log(**fields) -> None:
@@ -118,6 +135,118 @@ def _authorize_model(gw: Gateway, tenant: Tenant, body: dict) -> str:
     return model
 
 
+def _positive_int(body: dict, key: str) -> int | None:
+    v = body.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise GatewayError(400, f"invalid_{key}", f"'{key}' must be a positive integer.")
+    return v
+
+
+def _apply_output_policy(body: dict, route: Route) -> int:
+    """Enforce the route's max_tokens default and cap; return the most output tokens the request can use."""
+    for key in ("max_tokens", "max_completion_tokens"):
+        if key in body and body[key] is None:
+            del body[key]
+        v = _positive_int(body, key)
+        if v is not None and v > route.max_tokens_cap:
+            raise GatewayError(400, "max_tokens_too_large",
+                               f"'{key}' is {v}; the maximum for this model is {route.max_tokens_cap}.")
+    # vLLM uses max_completion_tokens when both are set.
+    out = body.get("max_completion_tokens") or body.get("max_tokens")
+    if out is None:
+        out = body["max_tokens"] = route.default_max_tokens
+    sequences = max(_positive_int(body, "n") or 1, _positive_int(body, "best_of") or 1)
+    prompt = body.get("prompt")  # /v1/completions accepts a batch of prompts
+    if isinstance(prompt, list) and prompt and isinstance(prompt[0], (str, list)):
+        sequences *= len(prompt)
+    return out * sequences
+
+
+def _request_usage_in_stream(body: dict) -> bool:
+    """Ask the upstream for a final usage chunk. Returns True if the client didn't ask for it itself
+    (then the gateway removes that chunk before it reaches the client)."""
+    opts = body.get("stream_options")
+    if opts is None:
+        body["stream_options"] = {"include_usage": True}
+        return True
+    if isinstance(opts, dict):
+        client_asked = opts.get("include_usage") is True
+        body["stream_options"] = {**opts, "include_usage": True}
+        return not client_asked
+    return False  # malformed: leave it for the upstream to reject
+
+
+def _total_tokens(obj) -> int | None:
+    if isinstance(obj, dict) and isinstance(u := obj.get("usage"), dict):
+        t = u.get("total_tokens")
+        if isinstance(t, int) and not isinstance(t, bool) and t >= 0:
+            return t
+    return None
+
+
+class _UsageTap:
+    """Reads `usage` from the response as it passes through, without holding back the stream."""
+
+    def __init__(self, stream: bool, strip_usage_chunk: bool) -> None:
+        self.stream = stream
+        self.strip = strip_usage_chunk
+        self.total: int | None = None
+        self._buf = bytearray()
+        self._passthrough = False
+
+    def feed(self, chunk: bytes) -> bytes:
+        if not self.stream:
+            if not self._passthrough:
+                self._buf += chunk
+                if len(self._buf) > _USAGE_BUFFER_MAX:
+                    self._buf.clear()
+                    self._passthrough = True
+            return chunk
+        if self._passthrough:
+            return chunk
+        self._buf += chunk
+        out = bytearray()
+        while (i := self._buf.find(b"\n\n")) >= 0:
+            event = bytes(self._buf[:i + 2])
+            del self._buf[:i + 2]
+            if not self._usage_event(event):
+                out += event
+        if len(self._buf) > _SSE_EVENT_MAX:
+            out += self._buf
+            self._buf.clear()
+            self._passthrough = True
+        return bytes(out)
+
+    def _usage_event(self, event: bytes) -> bool:
+        """Record usage from an SSE event; True if the event should be dropped."""
+        if b'"usage"' not in event:
+            return False
+        data = b"".join(line[5:].strip() for line in event.split(b"\n") if line.startswith(b"data:"))
+        try:
+            obj = json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        total = _total_tokens(obj)
+        if total is None:
+            return False
+        self.total = total
+        return self.strip and obj.get("choices") == []
+
+    def finish(self) -> bytes:
+        if self.stream:
+            rest = bytes(self._buf)
+            self._buf.clear()
+            return rest
+        if not self._passthrough:
+            try:
+                self.total = _total_tokens(json.loads(self._buf))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+        return b""
+
+
 # ---------------------------------------------------------------- handlers
 
 async def healthz(request: Request) -> Response:
@@ -126,41 +255,72 @@ async def healthz(request: Request) -> Response:
 
 async def list_models(request: Request) -> Response:
     gw: Gateway = request.app.state.gw
-    rid = _request_id(request)
+    rid, client_rid = _request_ids(request)
+    base = {"request_id": rid, **({"client_request_id": client_rid} if client_rid else {}), "path": "/v1/models"}
     try:
         tenant = gw.keys.authenticate(request.headers.get("authorization"))
     except GatewayError as e:
-        _access_log(request_id=rid, path="/v1/models", status=e.status, error=e.code)
+        _access_log(**base, status=e.status, error=e.code)
         return e.response(rid)
     data = [{"id": m, "object": "model", "owned_by": "gateway"} for m in tenant.models]
-    _access_log(request_id=rid, tenant=tenant.name, path="/v1/models", status=200)
+    _access_log(**base, tenant=tenant.name, status=200)
     return JSONResponse({"object": "list", "data": data}, headers={"x-request-id": rid})
 
 
 async def proxy_completion(request: Request) -> Response:
     """POST /v1/chat/completions and /v1/completions."""
+    rid, client_rid = _request_ids(request)
+    fields: dict = {"request_id": rid}
+    if client_rid:
+        fields["client_request_id"] = client_rid
+    fields["path"] = request.url.path
+    try:
+        return await _proxy(request, rid, fields)
+    except Exception:
+        # Anything unexpected: OpenAI-shaped 500 and still one access-log line. Any token reservation
+        # is kept (conservative).
+        errlog.exception("unhandled error (request_id=%s)", rid)
+        fields.update(status=500, error="internal_error")
+        _access_log(**fields)
+        return GatewayError(500, "internal_error", "Internal gateway error.").response(rid)
+
+
+async def _proxy(request: Request, rid: str, fields: dict) -> Response:
     gw: Gateway = request.app.state.gw
-    rid = _request_id(request)
     path = request.url.path
     t0 = time.perf_counter()
-    fields: dict = {"request_id": rid, "path": path}
+    tenant: Tenant | None = None
+    reserved = 0
+    rl_headers: dict[str, str] = {}
     try:
         tenant = gw.keys.authenticate(request.headers.get("authorization"))
         fields["tenant"] = tenant.name
+        # Requests/min first, before reading the body: floods are refused without parsing anything.
+        rl_headers.update(await gw.limiter.check_requests(tenant.name))
         body = await _read_json_body(request, gw.cfg.max_body_bytes)
         model = _authorize_model(gw, tenant, body)
         fields["model"] = model
         route = gw.cfg.models[model]
+        max_output = _apply_output_policy(body, route)
         if route.upstream_model:
             body["model"] = route.upstream_model
         stream = body.get("stream") is True
         fields["stream"] = stream
+        strip_usage = _request_usage_in_stream(body) if stream else False
 
-        client = gw.clients[route.upstream]
         # Forward the parsed and re-serialized body, never the raw bytes: what the upstream parses is
         # exactly what the gateway checked (no duplicate-key or parser-differential smuggling).
+        payload = json.dumps(body).encode()
+        # Up-front estimate: ~4 bytes per token for the prompt (the JSON overhead makes it generous),
+        # plus the most output the request can produce. Settled from `usage` afterwards.
+        estimate = len(payload) // 4 + 1 + max_output
+        rl_headers.update(await gw.limiter.reserve_tokens(tenant.name, estimate))
+        reserved = estimate
+        fields["tokens_reserved"] = estimate
+
+        client = gw.clients[route.upstream]
         upstream_req = client.build_request(
-            "POST", path, content=json.dumps(body).encode(),
+            "POST", path, content=payload,
             headers={"content-type": "application/json", "x-request-id": rid,
                      "accept": request.headers.get("accept", "application/json")})
         try:
@@ -169,29 +329,50 @@ async def proxy_completion(request: Request) -> Response:
             raise GatewayError(504, "upstream_timeout", "The model backend timed out.") from None
         except httpx.TransportError:
             raise GatewayError(502, "upstream_unavailable", "The model backend is unavailable.") from None
+        if upstream.status_code >= 500 or upstream.status_code in _HIDE_UPSTREAM_STATUS:
+            fields["upstream_status"] = upstream.status_code
+            await upstream.aclose()
+            raise GatewayError(502, "upstream_error", "The model backend returned an error.")
     except GatewayError as e:
+        if reserved and tenant is not None:
+            await gw.limiter.settle(tenant.name, reserved, 0)  # nothing was generated
+            fields["tokens_charged"] = 0
         fields.update(status=e.status, error=e.code, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
         _access_log(**fields)
+        if e.status != 429:
+            e.headers = {**rl_headers, **e.headers}
         return e.response(rid)
 
-    fields.update(status=upstream.status_code, upstream_ttfb_ms=round((time.perf_counter() - t0) * 1000, 1))
+    status = upstream.status_code
+    fields.update(status=status, upstream_ttfb_ms=round((time.perf_counter() - t0) * 1000, 1))
     headers = {k: v for k in _PASS_BACK if (v := upstream.headers.get(k))}
+    headers.update(rl_headers)
     headers["x-request-id"] = rid
+    tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage)
 
     async def relay() -> AsyncIterator[bytes]:
         sent = 0
         try:
             async for chunk in upstream.aiter_bytes():  # decoded: content-encoding is not passed back
-                sent += len(chunk)
-                yield chunk
+                if out := tap.feed(chunk):
+                    sent += len(out)
+                    yield out
+            if rest := tap.finish():
+                sent += len(rest)
+                yield rest
         except httpx.HTTPError as e:
             # Headers are already sent, so the status can't change; record it and end the stream.
             fields["error"] = f"upstream_stream_{type(e).__name__}"
         finally:
-            fields.update(bytes_out=sent, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
+            # Upstream 4xx: nothing generated, refund. Otherwise charge the real usage if it arrived,
+            # else keep the estimate (e.g. the client disconnected before the usage chunk).
+            actual = 0 if status >= 400 else (tap.total if tap.total is not None else reserved)
+            await gw.limiter.settle(tenant.name, reserved, actual)
+            fields.update(tokens_charged=actual, bytes_out=sent,
+                          latency_ms=round((time.perf_counter() - t0) * 1000, 1))
             _access_log(**fields)
 
-    return StreamingResponse(relay(), status_code=upstream.status_code, headers=headers,
+    return StreamingResponse(relay(), status_code=status, headers=headers,
                              background=BackgroundTask(upstream.aclose))
 
 

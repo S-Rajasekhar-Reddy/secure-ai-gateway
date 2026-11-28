@@ -10,6 +10,15 @@
 
 max_body_bytes: 1048576   # 1 MiB
 
+# Limits for tenants that don't set their own. Every tenant must end up with both limits.
+default_limits:
+  requests_per_minute: 60
+  tokens_per_minute: 20000
+
+rate_limit:
+  backend: memory            # per process: run ONE gateway replica with it (Redis backend: next step)
+  on_limiter_error: closed   # if the limiter fails: closed = 503, open = allow unlimited and log
+
 upstreams:
   p1-vllm:
     base_url: http://vllm.default.svc.cluster.local:8000   # from outside k3s: http://localhost:8000 via port-forward
@@ -20,12 +29,14 @@ upstreams:
 models:
   Qwen/Qwen3-8B-FP8:
     upstream: p1-vllm
+    default_max_tokens: 1024   # set when a request has no max_tokens
+    max_tokens_cap: 4096       # larger requests get a 400 (model context is 8192 tokens)
 
 tenants:
   - name: demo
     key_sha256:
       - 40a1b84c14c637908972bd218b4f738a7fd7cefc97d0b5eec69e535ac2498f39
     models: [Qwen/Qwen3-8B-FP8]
-    limits:                    # enforced from the next milestone (rate limiting)
+    limits:                    # optional; overrides default_limits field by field
       requests_per_minute: 60
       tokens_per_minute: 20000

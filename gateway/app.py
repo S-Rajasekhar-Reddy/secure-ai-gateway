@@ -11,10 +11,12 @@ from fastapi import FastAPI
 
 from .config import GatewayConfig, load_config
 from .handlers import ROUTES, Gateway, lifespan_for
+from .ratelimit import Backend
 
 
-def create_app(cfg: GatewayConfig | None = None, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
-    gw = Gateway(cfg or load_config(), transport=transport)
+def create_app(cfg: GatewayConfig | None = None, transport: httpx.AsyncBaseTransport | None = None,
+               limiter_backend: Backend | None = None) -> FastAPI:
+    gw = Gateway(cfg or load_config(), transport=transport, limiter_backend=limiter_backend)
     # The API docs pages are off: this is a proxy, and its public contract is the OpenAI API.
     app = FastAPI(title="secure-ai-gateway", lifespan=lifespan_for(gw), docs_url=None, redoc_url=None, openapi_url=None)
     for path, endpoint, methods in ROUTES:
@@ -24,6 +26,7 @@ def create_app(cfg: GatewayConfig | None = None, transport: httpx.AsyncBaseTrans
 
 def _app_from_env() -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # our access log already covers upstream calls
     return create_app()
 
 

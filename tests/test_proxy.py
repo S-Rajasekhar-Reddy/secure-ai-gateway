@@ -137,11 +137,17 @@ def test_upstream_timeout_is_504(client):
     assert r.status_code == 504 and r.json()["error"]["code"] == "upstream_timeout"
 
 
-def test_request_id_kept_if_safe_replaced_if_not(client):
+def test_gateway_always_mints_request_id(client, upstream, caplog):
+    # A caller-chosen id is never forwarded (vLLM uses it as its own request id, so ids could collide
+    # across tenants); it is logged as client_request_id if safe to log.
+    caplog.set_level("INFO", logger="gateway.access")
     r = client.post(CHAT, headers={**auth(), "x-request-id": "abc-123"}, json=chat())
-    assert r.headers["x-request-id"] == "abc-123"
+    rid = r.headers["x-request-id"]
+    assert rid != "abc-123" and len(rid) == 32 and upstream.last.headers["x-request-id"] == rid
     r = client.post(CHAT, headers={**auth(), "x-request-id": "bad\nid {}"}, json=chat())
-    assert r.headers["x-request-id"] != "bad\nid {}" and len(r.headers["x-request-id"]) == 32
+    entries = [json.loads(rec.getMessage()) for rec in caplog.records]
+    assert entries[0]["request_id"] == rid and entries[0]["client_request_id"] == "abc-123"
+    assert "client_request_id" not in entries[1]
 
 
 def test_access_log_has_no_prompt_or_key(client, caplog):

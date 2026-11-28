@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -38,10 +39,21 @@ class Route(_Strict):
     upstream: str
     # Name the upstream knows the model by, if it differs from the public name.
     upstream_model: str | None = None
+    # Output-token policy. Without a cap the token estimate (and the model's output) is unbounded:
+    # requests without max_tokens get the default; requests above the cap get a 400.
+    # Keep the cap well under the model's context length (prompt + output must fit).
+    default_max_tokens: int = Field(default=1024, gt=0)
+    max_tokens_cap: int = Field(default=4096, gt=0)
+
+    @model_validator(mode="after")
+    def _default_within_cap(self) -> "Route":
+        if self.default_max_tokens > self.max_tokens_cap:
+            raise ValueError("default_max_tokens must not exceed max_tokens_cap")
+        return self
 
 
 class Limits(_Strict):
-    # Enforced from phase 4, part 2 (rate limiting). Parsed now so configs don't change shape later.
+    # Per-tenant token buckets: capacity = the per-minute limit, refilled continuously.
     requests_per_minute: int | None = Field(default=None, gt=0)
     tokens_per_minute: int | None = Field(default=None, gt=0)
 
@@ -50,7 +62,8 @@ class Tenant(_Strict):
     name: str
     key_sha256: list[str] = Field(min_length=1)
     models: list[str] = Field(min_length=1)
-    limits: Limits = Limits()
+    # Overrides default_limits field by field. Every tenant must end up with both limits.
+    limits: Limits | None = None
 
     @field_validator("key_sha256")
     @classmethod
@@ -61,11 +74,26 @@ class Tenant(_Strict):
         return v
 
 
+class RateLimitSettings(_Strict):
+    backend: Literal["memory"] = "memory"   # per process: run ONE replica with it. Redis: next step.
+    # If the limiter backend fails: "closed" rejects with 503 (cost and abuse control),
+    # "open" lets requests through unlimited and logs a warning (availability).
+    on_limiter_error: Literal["closed", "open"] = "closed"
+
+
 class GatewayConfig(_Strict):
     max_body_bytes: int = Field(default=1_048_576, gt=0)
+    default_limits: Limits | None = None
+    rate_limit: RateLimitSettings = RateLimitSettings()
     upstreams: dict[str, Upstream]
     models: dict[str, Route]
     tenants: list[Tenant]
+
+    def limits_for(self, tenant: Tenant) -> Limits:
+        d = self.default_limits or Limits()
+        t = tenant.limits or Limits()
+        return Limits(requests_per_minute=t.requests_per_minute or d.requests_per_minute,
+                      tokens_per_minute=t.tokens_per_minute or d.tokens_per_minute)
 
     @model_validator(mode="after")
     def _cross_refs(self) -> "GatewayConfig":
@@ -78,6 +106,10 @@ class GatewayConfig(_Strict):
             if t.name in seen_names:
                 raise ValueError(f"duplicate tenant name {t.name!r}")
             seen_names.add(t.name)
+            eff = self.limits_for(t)
+            if eff.requests_per_minute is None or eff.tokens_per_minute is None:
+                raise ValueError(f"tenant {t.name!r} needs requests_per_minute and tokens_per_minute "
+                                 "(on the tenant or in default_limits): unlimited tenants are not allowed")
             for m in t.models:
                 if m not in self.models:
                     raise ValueError(f"tenant {t.name!r} allows unknown model {m!r}")

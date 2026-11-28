@@ -8,8 +8,10 @@ from starlette.routing import Route
 
 from .config import GatewayConfig
 from .handlers import ROUTES, Gateway, lifespan_for
+from .ratelimit import Backend
 
 
-def create_starlette_app(cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None) -> Starlette:
-    gw = Gateway(cfg, transport=transport)
+def create_starlette_app(cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None,
+                         limiter_backend: Backend | None = None) -> Starlette:
+    gw = Gateway(cfg, transport=transport, limiter_backend=limiter_backend)
     return Starlette(routes=[Route(p, e, methods=m) for p, e, m in ROUTES], lifespan=lifespan_for(gw))

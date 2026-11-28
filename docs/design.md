@@ -1,6 +1,7 @@
 # secure-ai-gateway: design
 
-Status: v0.1 (28 Nov 2026). Phase 4 of the plan, part 1 built: auth, routing, proxy.
+Status: 28 Nov 2026. Phase 4: part 1 built (auth, routing, proxy); part 2 in progress
+(rate limits built in memory; Redis backend next).
 
 ## Problem
 
@@ -30,22 +31,36 @@ client (OpenAI SDK) ──HTTPS──▶ gateway ──HTTP (in-cluster)──�
                                   │
                       config (YAML: upstreams, models, tenants with key hashes)
                       access log (JSON, stdout) ──▶ later: OpenTelemetry traces + audit log
-                      later: Redis (shared rate-limit counters across replicas)
+                      rate-limit buckets: in memory now; Redis next (shared across replicas)
 ```
 
 Request path for `/v1/chat/completions` and `/v1/completions`:
 
-1. Request id: keep the caller's `X-Request-ID` if it is safe to log (`[A-Za-z0-9._-]{1,64}`), else mint one.
+1. Request id: the gateway always mints one and forwards it (vLLM uses it as its own request id, so a
+   caller-chosen id could collide across tenants). The caller's `X-Request-ID` is logged as
+   `client_request_id` if it is safe to log (`[A-Za-z0-9._-]{1,64}`).
 2. Authenticate `Authorization: Bearer sk-gw-…` → tenant (401 otherwise).
-3. Require `Content-Type: application/json` (415) and enforce the body limit (413), both from the
+3. Requests per minute (429), checked before the body is read so floods are refused cheaply.
+4. Require `Content-Type: application/json` (415) and enforce the body limit (413), both from the
    declared length and while streaming the body in.
-4. Parse JSON; require an object with a string `model` (400).
-5. Authorize: the model must be in the tenant's list (404, same response as an unknown model).
-6. Route: model → upstream, optionally renaming the model for the upstream.
-7. Forward a **re-serialized** body with fresh headers. The client's key is never forwarded; the
+5. Parse JSON; require an object with a string `model` (400).
+6. Authorize: the model must be in the tenant's list (404, same response as an unknown model).
+7. Output policy: no `max_tokens` → the route's `default_max_tokens`; above `max_tokens_cap` → 400.
+8. Tokens per minute: reserve an estimate (prompt bytes / 4 + max output × sequences, where `n`,
+   `best_of` and batched prompts multiply); 429 if the bucket can't cover it, 400 if it exceeds the
+   whole per-minute limit (waiting can't help, and SDKs retry 429s).
+9. Route: model → upstream, optionally renaming the model for the upstream. Streams get
+   `stream_options.include_usage` so the final chunk reports usage.
+10. Forward a **re-serialized** body with fresh headers. The client's key is never forwarded; the
    upstream's own key (if any) comes from an env var.
-8. Stream the response back unchanged (SSE included), passing only `content-type` and `cache-control`.
-9. One JSON access-log line per request: request id, tenant, model, status, timings, bytes. No prompts, completions or keys.
+11. Stream the response back, passing only `content-type` and `cache-control`. Upstream 5xx, 401 and
+   403 become a generic 502. The usage chunk the gateway asked for is removed unless the client asked
+   for it too; all other bytes pass unchanged.
+12. Settle tokens from `usage.total_tokens` (refund or extra charge; the bucket may go negative).
+   Upstream 4xx: full refund. No usage seen (e.g. client disconnected): the estimate stands.
+13. One JSON access-log line per request: request id, tenant, model, status, tokens reserved and
+   charged, timings, bytes. No prompts, completions or keys. Unexpected errors still log and return
+   an OpenAI-shaped 500.
 
 Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plus `request_id`.
 
@@ -56,11 +71,12 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Spoofing | Calling without a key, guessing keys | 256-bit random keys, stored as SHA-256 only; uniform 401 | v0.1 |
 | Tampering | Duplicate JSON keys or parser differences so the backend sees a different `model` than the gateway checked | Parse once, forward the re-serialized body | v0.1 |
 | Tampering | Prompt injection in user input or retrieved content | Injection detection on input (flag/block) | Phase 5 |
-| Repudiation | "We never sent that request" | Request ids end to end; audit log per request | v0.1 ids; audit Phase 6 |
+| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | ids phase 4; audit Phase 6 |
 | Information disclosure | Model enumeration across tenants | Same 404 for unknown and not-allowed models; `/v1/models` lists only the tenant's | v0.1 |
 | Information disclosure | Secrets or PII in prompts and logs | Logs exclude prompts and keys; PII redaction on input/output | v0.1 logs; redaction Phase 5 |
-| Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; generic upstream errors | v0.1 |
-| Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min | v0.1 body limit; limits next |
+| Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
+| Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits built (in memory) |
+| Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress | Phase 4 Helm chart |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 |
 
@@ -77,7 +93,10 @@ hashes per tenant, and multi-region.
 | Config file, not a database | Few tenants, reviewed in Git, reloaded on deploy | No self-service key creation |
 | Re-serialize request bodies | Closes parser-differential smuggling | Tiny CPU cost; upstream sees normalized JSON |
 | Same 404 for unknown and forbidden models | No cross-tenant enumeration | Slightly less helpful error |
-| Rate-limit counters in Redis (planned) | Correct across multiple gateway replicas | One more component; fail-open vs fail-closed to decide |
+| Token buckets, reserve-then-settle | Bursts up to a minute's worth; real usage is only known after the response | Estimate is rough (bytes / 4); debt after an under-estimate delays the next requests |
+| Every tenant must have both limits | A security gateway shouldn't default to unlimited | One more config field per deployment (`default_limits`) |
+| Over-limit-by-itself requests get 400, not 429 | Waiting can't help, and SDKs retry 429s | Differs from OpenAI, which uses 429 |
+| Rate-limit buckets in Redis (next) | Correct across multiple gateway replicas; memory backend means one replica | One more component; fail-closed (503) by default, configurable |
 
 ## Plan
 
@@ -91,6 +110,5 @@ hashes per tenant, and multi-region.
 
 ## Open questions
 
-- Rate limiting when Redis is down: fail open (availability) or fail closed (cost and abuse control)? Leaning fail-closed per tenant, with an alert.
-- Token limits need completion token counts on streamed responses: use `stream_options.include_usage` (vLLM supports it) and charge after the stream ends, with an estimate up front.
+- Rate limiting when Redis is down: decided fail-closed (503) by default, `rate_limit.on_limiter_error: open` to switch. Alerting comes with the OpenTelemetry work.
 - Where redaction runs for streamed output: buffer a sliding window or redact per chunk.
