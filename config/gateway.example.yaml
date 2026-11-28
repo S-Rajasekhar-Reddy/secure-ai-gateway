@@ -1,0 +1,31 @@
+# secure-ai-gateway example config. Copy to config/gateway.yaml (git-ignored) and edit.
+#
+# Upstreams: model servers the gateway forwards to. Here, the P1 vLLM service on k3s.
+# Models: the public model names clients send, and which upstream serves each.
+# Tenants: who may call which models. Only SHA-256 hashes of API keys go here:
+#   python -m gateway.keys new
+#
+# The demo tenant's key is "sk-gw-demo-local-only-do-not-use-in-shared-clusters".
+# It is published in this file, so replace it before running anywhere but your laptop.
+
+max_body_bytes: 1048576   # 1 MiB
+
+upstreams:
+  p1-vllm:
+    base_url: http://vllm.default.svc.cluster.local:8000   # from outside k3s: http://localhost:8000 via port-forward
+    # api_key_env: VLLM_API_KEY      # set if vLLM runs with --api-key
+    connect_timeout_s: 5
+    read_timeout_s: 300
+
+models:
+  Qwen/Qwen3-8B-FP8:
+    upstream: p1-vllm
+
+tenants:
+  - name: demo
+    key_sha256:
+      - 40a1b84c14c637908972bd218b4f738a7fd7cefc97d0b5eec69e535ac2498f39
+    models: [Qwen/Qwen3-8B-FP8]
+    limits:                    # enforced from the next milestone (rate limiting)
+      requests_per_minute: 60
+      tokens_per_minute: 20000

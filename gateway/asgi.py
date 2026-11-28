@@ -1,0 +1,15 @@
+"""The same handlers mounted on plain Starlette (no FastAPI). Used by the test suite to check the
+handlers independently of FastAPI; `app.py` is what you deploy."""
+from __future__ import annotations
+
+import httpx
+from starlette.applications import Starlette
+from starlette.routing import Route
+
+from .config import GatewayConfig
+from .handlers import ROUTES, Gateway, lifespan_for
+
+
+def create_starlette_app(cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None) -> Starlette:
+    gw = Gateway(cfg, transport=transport)
+    return Starlette(routes=[Route(p, e, methods=m) for p, e, m in ROUTES], lifespan=lifespan_for(gw))
