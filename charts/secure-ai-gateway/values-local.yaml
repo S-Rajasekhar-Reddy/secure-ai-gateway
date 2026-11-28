@@ -1,0 +1,26 @@
+# Local k3s (WSL2), next to the P1 vLLM release (`vllm` in namespace default).
+# Model names must match what P1 serves: check `curl localhost:8000/v1/models`
+# (P1 defaults to Qwen/Qwen3-1.7B unless started with MODEL=...).
+
+config:
+  upstreams:
+    p1-vllm:
+      base_url: http://vllm.default.svc.cluster.local:8000
+      connect_timeout_s: 5
+      read_timeout_s: 300
+  models:
+    Qwen/Qwen3-8B-FP8:
+      upstream: p1-vllm
+      default_max_tokens: 1024
+      max_tokens_cap: 4096       # P1's max_model_len is 8192 (prompt + output)
+  tenants:
+    # Both keys are PUBLIC (in this repo): local cluster only.
+    - name: demo                 # sk-gw-demo-local-only-do-not-use-in-shared-clusters
+      key_sha256: [40a1b84c14c637908972bd218b4f738a7fd7cefc97d0b5eec69e535ac2498f39]
+      models: [Qwen/Qwen3-8B-FP8]
+    - name: livecheck            # sk-gw-livecheck-local-only-do-not-use-in-shared-clusters
+      key_sha256: [b4f2767e1b71d055d4eb4b466952da27366c55082d8117c51ac32f37267b082b]
+      models: [Qwen/Qwen3-8B-FP8]
+      limits:                    # what scripts/live_check.py expects
+        requests_per_minute: 4
+        tokens_per_minute: 4000

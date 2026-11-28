@@ -1,0 +1,10 @@
+secure-ai-gateway is running as {{ include "sag.fullname" . }} (rate limits: {{ ternary "Redis" "in memory" .Values.redis.enabled }}).
+
+In the cluster:  http://{{ include "sag.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/v1
+From your laptop:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "sag.fullname" . }} 18080:{{ .Values.service.port }}
+  curl -s localhost:18080/v1/models -H "Authorization: Bearer <your sk-gw- key>"
+{{- if not .Values.upstreamLockdown.enabled }}
+
+Note: the model server is still reachable directly inside the cluster (upstreamLockdown.enabled=false).
+{{- end }}

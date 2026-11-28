@@ -1,0 +1,15 @@
+# Only pyproject.toml, LICENSE and gateway/ are copied; keep everything else (and any secret) out of the context.
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+*.egg-info
+config/
+tests/
+scripts/
+docs/
+charts/
+.env
+.env.*
+*.patch

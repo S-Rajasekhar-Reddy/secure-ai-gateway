@@ -1,0 +1,35 @@
+{{- if .Values.upstreamLockdown.enabled }}
+{{- $l := .Values.upstreamLockdown }}
+# The model server accepts connections only from the gateway (plus the allowed namespaces and pods),
+# so clients can't skip auth and limits by calling vLLM directly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sag.fullname" . }}-upstream-lockdown
+  labels:
+    {{- include "sag.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $l.podSelector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "sag.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: gateway
+        {{- range $l.allowNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+        {{- range $l.allowPodSelectors }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ $l.port }}
+          protocol: TCP
+{{- end }}

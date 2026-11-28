@@ -1,0 +1,46 @@
+{{- if .Values.ingress.enabled }}
+{{- $rl := .Values.ingress.perIpRateLimit }}
+{{- $mw := printf "%s-per-ip" (include "sag.fullname" .) }}
+{{- if $rl.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "traefik.io/v1alpha1/Middleware") }}
+{{- fail "ingress.perIpRateLimit needs Traefik's CRDs (traefik.io/v1alpha1); disable it or install Traefik" }}
+{{- end }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ $mw }}
+  labels:
+    {{- include "sag.labels" . | nindent 4 }}
+spec:
+  rateLimit:
+    average: {{ $rl.average }}
+    period: {{ $rl.period }}
+    burst: {{ $rl.burst }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "sag.fullname" . }}
+  labels:
+    {{- include "sag.labels" . | nindent 4 }}
+  {{- if $rl.enabled }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" .Release.Namespace $mw }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "sag.fullname" . }}
+                port:
+                  name: http
+      {{- with .Values.ingress.host }}
+      host: {{ . | quote }}
+      {{- end }}
+{{- end }}

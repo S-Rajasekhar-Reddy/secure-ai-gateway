@@ -4,9 +4,10 @@ An OpenAI-compatible security gateway for self-hosted LLMs. It puts identity, li
 controls and an audit trail in front of a model server, so teams can share one GPU deployment safely.
 
 **Status: work in progress (started 28 Nov 2026).** Built so far: API-key auth, per-tenant model
-access, routing, streaming proxy to vLLM, and per-tenant rate limits (in memory or in Redis).
-Next: a Docker image and Helm chart in front of my
+access, routing, streaming proxy to vLLM, per-tenant rate limits (in memory or in Redis), and a
+container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
+Next: PII redaction and prompt-injection detection.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -31,7 +32,6 @@ Design and threat model: [docs/design.md](docs/design.md).
 
 | Milestone | Target |
 |---|---|
-| Docker image, Helm chart on k3s | Dec 2026 |
 | PII redaction, prompt-injection detection | Dec 2026 |
 | OpenTelemetry audit logs, MCP tool permission policies | Jan 2027 |
 | Red-team suite, latency overhead benchmark | Jan 2027 |
@@ -71,6 +71,30 @@ from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8080/v1", api_key=GATEWAY_KEY)
 ```
 
+## Deploy on k3s
+
+Next to the P1 vLLM release (`make up-local` in that repo), with Docker, Helm and k3s installed:
+
+```bash
+make deploy           # lint the chart, build the image, import it into k3s, helm upgrade --install
+make status           # pods, services, network policies
+make live-check-k3s   # OpenAI SDK through the deployed gateway: limits, usage, 400/429
+```
+
+The chart ([charts/secure-ai-gateway](charts/secure-ai-gateway)) runs the gateway as a non-root,
+read-only container with no service-account token, renders the config into a ConfigMap (pods restart
+when it changes), and by default bundles a small Redis for the rate limits: no persistence, a
+generated password, and a NetworkPolicy so only the gateway can reach it.
+`values-local.yaml` has two tenants with **public** keys, for the local cluster only.
+
+Optional, off by default:
+- `ingress.enabled`: a Traefik Ingress with a per-client-IP rate limit (for floods of invalid keys,
+  which have no tenant to limit). Behind k3s's built-in load balancer the client IP may not be
+  preserved; check before relying on it.
+- `upstreamLockdown.enabled`: a NetworkPolicy so only the gateway (plus listed namespaces and pods,
+  e.g. Prometheus) can reach vLLM, so clients can't skip the gateway. It also blocks anything else
+  that calls vLLM in the cluster, such as P1's benchmark Job, unless allowed.
+
 ## Layout
 
 ```
@@ -81,7 +105,9 @@ gateway/ratelimit.py  per-tenant token buckets (requests/min, tokens/min)
 gateway/app.py        FastAPI app (what you deploy)
 gateway/asgi.py       same handlers on plain Starlette (tests)
 gateway/keys.py       key generation CLI
-tests/                unit and proxy tests against a fake upstream
+tests/                unit and proxy tests (fake upstream; real redis-server if installed)
+scripts/live_check.py OpenAI SDK check against a running gateway
+charts/               Helm chart (k3s); Dockerfile builds the image
 docs/design.md        design, threat model, decisions, plan
 ```
 

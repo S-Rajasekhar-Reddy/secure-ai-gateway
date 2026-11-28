@@ -1,0 +1,91 @@
+{{- if not .Values.image.tag }}
+{{- fail "image.tag is required (make deploy sets it to the image it built)" }}
+{{- end }}
+{{- if and (not .Values.redis.enabled) (gt (int .Values.replicaCount) 1) }}
+{{- fail "replicaCount > 1 needs redis.enabled: in-memory rate limits are per replica" }}
+{{- end }}
+{{- if not .Values.config.tenants }}
+{{- fail "config.tenants is empty: nobody could call the gateway" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sag.fullname" . }}
+  labels:
+    {{- include "sag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "sag.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        {{- include "sag.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: gateway
+      annotations:
+        # Restart the pods when the config changes (it is only read at startup).
+        checksum/config: {{ include "sag.config" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: GATEWAY_CONFIG
+              value: /etc/gateway/gateway.yaml
+            {{- if .Values.redis.enabled }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sag.redisName" . }}
+                  key: password
+            # $(REDIS_PASSWORD) is expanded by Kubernetes (it is defined above).
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@{{ include "sag.redisName" . }}:6379/0"
+            {{- end }}
+            {{- range .Values.upstreamSecrets }}
+            - name: {{ .env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .secretName }}
+                  key: {{ .key }}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gateway
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "sag.fullname" . }}
+        - name: tmp
+          emptyDir: {}

@@ -1,7 +1,7 @@
 # secure-ai-gateway: design
 
-Status: 28 Nov 2026. Phase 4: parts 1 and 2 built (auth, routing, proxy; rate limits in memory or
-Redis). Next: Docker image and Helm chart.
+Status: 28 Nov 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
+image and Helm chart on k3s. Next: phase 5 (PII redaction, prompt-injection detection).
 
 ## Problem
 
@@ -76,9 +76,11 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Information disclosure | Secrets or PII in prompts and logs | Logs exclude prompts and keys; PII redaction on input/output | v0.1 logs; redaction Phase 5 |
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
-| Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress | Phase 4 Helm chart |
+| Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 |
+| Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring) reaches vLLM | Chart option, off by default |
+| Elevation of privilege | Compromised gateway pod used against the cluster | Non-root, read-only root FS, all capabilities dropped, no service-account token; Redis reachable only from gateway pods | Phase 4 chart |
 
 Out of scope for v1: TLS termination (done by the ingress), key rotation tooling beyond multiple
 hashes per tenant, and multi-region.
@@ -98,6 +100,8 @@ hashes per tenant, and multi-region.
 | Over-limit-by-itself requests get 400, not 429 | Waiting can't help, and SDKs retry 429s | Differs from OpenAI, which uses 429 |
 | Rate-limit buckets in Redis, one Lua script per update | Correct across replicas; atomic; Redis's clock, so replica clock skew doesn't matter; keys expire when full | One more component, one round trip per check; fail-closed (503) by default, configurable; 0.5 s timeout |
 | Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
+| Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
+| Upstream lockdown off by default | It changes who can reach P1's vLLM, which P1's in-cluster benchmark relies on | Clients in the cluster can skip the gateway until it's turned on |
 
 ## Plan
 

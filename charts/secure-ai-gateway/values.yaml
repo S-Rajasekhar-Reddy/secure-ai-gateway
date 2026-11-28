@@ -1,0 +1,71 @@
+# Defaults are environment-neutral. values-local.yaml layers the k3s setup (next to the P1 vLLM release).
+
+image:
+  repository: secure-ai-gateway
+  tag: ""                  # required; `make deploy` sets it to the image it just built
+  pullPolicy: IfNotPresent
+
+# More than 1 needs redis.enabled (in-memory limits are per replica, so they would multiply).
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {memory: 256Mi}
+
+# The gateway config, in the format of config/gateway.example.yaml, rendered into a ConfigMap.
+# Only key hashes go here, never keys. rate_limit.backend is set by the chart (see redis.enabled).
+config:
+  max_body_bytes: 1048576
+  default_limits:
+    requests_per_minute: 60
+    tokens_per_minute: 20000
+  rate_limit:
+    on_limiter_error: closed
+  upstreams: {}
+  models: {}
+  tenants: []
+
+# Upstream credentials (e.g. vLLM --api-key) from existing Secrets, exposed as env vars that
+# config.upstreams.<name>.api_key_env names.
+#   - {env: VLLM_API_KEY, secretName: vllm-api-key, key: key}
+upstreamSecrets: []
+
+# Bundled Redis for rate-limit buckets (shared across gateway replicas). Ephemeral on purpose: no
+# persistence; a restart only resets the current minute's buckets. Password generated once and kept
+# in a Secret; a NetworkPolicy lets only the gateway pods reach it.
+redis:
+  enabled: true
+  image: redis:7.4-alpine
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+    limits: {memory: 96Mi}
+
+# Optional Ingress (k3s ships Traefik), with a per-client-IP rate limit in front of the gateway:
+# per-tenant limits can't stop floods of invalid keys, because those have no tenant.
+ingress:
+  enabled: false
+  className: traefik
+  host: ""                 # empty = any host
+  perIpRateLimit:
+    enabled: true          # needs Traefik's CRDs (traefik.io/v1alpha1 Middleware)
+    average: 20            # requests per period, per client IP
+    period: 1s
+    burst: 40
+
+# Optional: only let the gateway (and the listed namespaces/pods) reach the model server, so clients
+# can't skip the gateway by calling vLLM directly. Off by default: it also blocks anything else in
+# the cluster that calls vLLM (e.g. P1's in-cluster benchmark Job) unless allowed below.
+upstreamLockdown:
+  enabled: false
+  podSelector:             # the model server's pods
+    app.kubernetes.io/instance: vllm
+  port: 8000
+  allowNamespaces: [monitoring]   # Prometheus scrapes vLLM's /metrics
+  allowPodSelectors: []           # extra in-namespace clients, e.g. [{app: bench}]
+
+nameOverride: ""
+fullnameOverride: ""

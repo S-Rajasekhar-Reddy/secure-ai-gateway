@@ -1,0 +1,6 @@
+apiVersion: v2
+name: secure-ai-gateway
+description: OpenAI-compatible security gateway (auth, per-tenant limits) in front of a self-hosted vLLM.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
