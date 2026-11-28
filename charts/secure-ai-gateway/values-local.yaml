@@ -24,3 +24,16 @@ config:
       limits:                    # what scripts/live_check.py expects
         requests_per_minute: 4
         tokens_per_minute: 4000
+
+# Only the gateway may call P1's vLLM, plus what P1 itself needs: Prometheus (namespace monitoring)
+# and P1's in-cluster load Jobs (Kubernetes labels Job pods job-name=<job>).
+upstreamLockdown:
+  enabled: true
+  podSelector:
+    app.kubernetes.io/instance: vllm
+  port: 8000
+  allowNamespaces: [monitoring]
+  allowPodSelectors:
+    - job-name: vllm-bench-serve   # P1: make bench
+    - job-name: vllm-bench         # P1: make bench-replicas
+    - job-name: vllm-loadgen       # P1: make scale-test

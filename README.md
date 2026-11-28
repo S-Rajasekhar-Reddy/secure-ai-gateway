@@ -91,9 +91,10 @@ Optional, off by default:
 - `ingress.enabled`: a Traefik Ingress with a per-client-IP rate limit (for floods of invalid keys,
   which have no tenant to limit). Behind k3s's built-in load balancer the client IP may not be
   preserved; check before relying on it.
-- `upstreamLockdown.enabled`: a NetworkPolicy so only the gateway (plus listed namespaces and pods,
-  e.g. Prometheus) can reach vLLM, so clients can't skip the gateway. It also blocks anything else
-  that calls vLLM in the cluster, such as P1's benchmark Job, unless allowed.
+- `upstreamLockdown.enabled`: a NetworkPolicy so only the gateway (plus listed namespaces and pods)
+  can reach vLLM, so clients can't skip the gateway. It blocks anything else that calls vLLM in the
+  cluster unless allowed. **On in `values-local.yaml`**, allowing Prometheus and P1's benchmark and
+  load-test Jobs; `make lockdown-test` checks who can get through.
 
 ## Layout
 

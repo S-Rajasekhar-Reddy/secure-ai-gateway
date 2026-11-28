@@ -79,7 +79,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 |
-| Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring) reaches vLLM | Chart option, off by default |
+| Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring and P1's load Jobs) reaches vLLM | Chart option; on for local k3s |
 | Elevation of privilege | Compromised gateway pod used against the cluster | Non-root, read-only root FS, all capabilities dropped, no service-account token; Redis reachable only from gateway pods | Phase 4 chart |
 
 Out of scope for v1: TLS termination (done by the ingress), key rotation tooling beyond multiple
@@ -101,7 +101,7 @@ hashes per tenant, and multi-region.
 | Rate-limit buckets in Redis, one Lua script per update | Correct across replicas; atomic; Redis's clock, so replica clock skew doesn't matter; keys expire when full | One more component, one round trip per check; fail-closed (503) by default, configurable; 0.5 s timeout |
 | Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
-| Upstream lockdown off by default | It changes who can reach P1's vLLM, which P1's in-cluster benchmark relies on | Clients in the cluster can skip the gateway until it's turned on |
+| Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 
 ## Plan
 
