@@ -10,13 +10,14 @@ Token accounting is reserve-then-settle:
      requests, so an under-estimate can't be used to exceed the limit for long.
   If the real usage never arrives (client disconnected, unparseable body), the estimate stands.
 
-Backends hold the buckets. `MemoryBackend` is per process (one replica only); a Redis backend shares
-buckets across replicas. Backend failures follow `rate_limit.on_limiter_error` (closed: 503, open: allow).
+Backends hold the buckets. `MemoryBackend` is per process (one replica only); `RedisBackend` shares
+them across replicas. Backend failures follow `rate_limit.on_limiter_error` (closed: 503, open: allow).
 """
 from __future__ import annotations
 
 import logging
 import math
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -69,6 +70,80 @@ class MemoryBackend:
 
     def level(self, key: str, capacity: int) -> float:  # for tests and debugging
         return self._level(key, capacity)[0]
+
+
+# One bucket operation, atomic in Redis. Uses Redis's clock (TIME), so clock skew between gateway
+# replicas doesn't matter. KEYS[1] = bucket; ARGV = capacity, amount, mode ("take" or "adjust").
+# Returns {allowed (1/0), level as a string} (Lua numbers would be truncated to integers).
+# The key expires once the bucket would be full again, so idle tenants leave nothing behind.
+BUCKET_LUA = """
+local capacity = tonumber(ARGV[1])
+local amount = tonumber(ARGV[2])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+local rate = capacity / 60
+local v = redis.call('HMGET', KEYS[1], 'level', 'ts')
+local level = tonumber(v[1])
+local ts = tonumber(v[2])
+if level == nil or ts == nil then
+  level = capacity
+  ts = now
+end
+level = math.min(capacity, level + math.max(0, now - ts) * rate)
+local allowed = 1
+if ARGV[3] == 'take' then
+  if level >= amount then level = level - amount else allowed = 0 end
+else
+  level = math.min(capacity, level - amount)
+end
+redis.call('HSET', KEYS[1], 'level', tostring(level), 'ts', tostring(now))
+redis.call('EXPIRE', KEYS[1], math.ceil((capacity - level) / rate) + 60)
+return {allowed, tostring(level)}
+"""
+
+
+class RedisBackend:
+    """Buckets in Redis, shared by every gateway replica. Each operation is one Lua script call.
+
+    `client` is a `redis.asyncio.Redis` (anything with its `eval(script, numkeys, *keys_and_args)` works,
+    which keeps this module free of a hard dependency on redis-py)."""
+
+    def __init__(self, client, prefix: str = "sag:rl:") -> None:
+        self.client = client
+        self.prefix = prefix
+
+    async def _run(self, key: str, capacity: int, amount: float, mode: str) -> tuple[bool, float]:
+        allowed, level = await self.client.eval(BUCKET_LUA, 1, self.prefix + key, capacity, repr(float(amount)), mode)
+        return int(allowed) == 1, float(level)
+
+    async def take(self, key: str, capacity: int, cost: float) -> Take:
+        allowed, level = await self._run(key, capacity, cost, "take")
+        rate = capacity / 60.0
+        wait = 0.0 if allowed else (cost - level) / rate
+        return Take(allowed, level, wait, (capacity - level) / rate)
+
+    async def adjust(self, key: str, capacity: int, delta: float) -> None:
+        await self._run(key, capacity, delta, "adjust")
+
+    async def aclose(self) -> None:
+        close = getattr(self.client, "aclose", None) or getattr(self.client, "close", None)
+        if close is not None:
+            await close()
+
+
+def redis_backend_from_config(cfg: GatewayConfig) -> RedisBackend:
+    """Build the Redis backend from config. The URL (which may hold a password) comes from an env var."""
+    rl = cfg.rate_limit
+    url = os.environ.get(rl.redis_url_env)
+    if not url:
+        raise RuntimeError(f"rate_limit.backend is redis but env var {rl.redis_url_env} is not set "
+                           "(e.g. redis://localhost:6379/0)")
+    try:
+        import redis.asyncio as aioredis
+    except ImportError:
+        raise RuntimeError("rate_limit.backend is redis but the 'redis' package is not installed") from None
+    client = aioredis.from_url(url, socket_timeout=rl.redis_timeout_s, socket_connect_timeout=rl.redis_timeout_s)
+    return RedisBackend(client, prefix=rl.redis_key_prefix)
 
 
 def _headers(kind: str, limit: int, t: Take) -> dict[str, str]:

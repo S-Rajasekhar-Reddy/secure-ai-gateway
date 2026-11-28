@@ -75,7 +75,13 @@ class Tenant(_Strict):
 
 
 class RateLimitSettings(_Strict):
-    backend: Literal["memory"] = "memory"   # per process: run ONE replica with it. Redis: next step.
+    # memory: per process, so run ONE replica with it. redis: shared by all replicas.
+    backend: Literal["memory", "redis"] = "memory"
+    # Redis: the URL comes from this env var (it may contain a password), e.g. redis://redis:6379/0
+    redis_url_env: str = "REDIS_URL"
+    redis_key_prefix: str = "sag:rl:"
+    # Short on purpose: a slow Redis must not stall every request. Exceeding it counts as a failure.
+    redis_timeout_s: float = Field(default=0.5, gt=0)
     # If the limiter backend fails: "closed" rejects with 503 (cost and abuse control),
     # "open" lets requests through unlimited and logs a warning (availability).
     on_limiter_error: Literal["closed", "open"] = "closed"

@@ -1,7 +1,7 @@
 # secure-ai-gateway: design
 
-Status: 28 Nov 2026. Phase 4: part 1 built (auth, routing, proxy); part 2 in progress
-(rate limits built in memory; Redis backend next).
+Status: 28 Nov 2026. Phase 4: parts 1 and 2 built (auth, routing, proxy; rate limits in memory or
+Redis). Next: Docker image and Helm chart.
 
 ## Problem
 
@@ -31,7 +31,7 @@ client (OpenAI SDK) ──HTTPS──▶ gateway ──HTTP (in-cluster)──�
                                   │
                       config (YAML: upstreams, models, tenants with key hashes)
                       access log (JSON, stdout) ──▶ later: OpenTelemetry traces + audit log
-                      rate-limit buckets: in memory now; Redis next (shared across replicas)
+                      rate-limit buckets: in memory (one replica) or Redis (shared across replicas)
 ```
 
 Request path for `/v1/chat/completions` and `/v1/completions`:
@@ -75,7 +75,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Information disclosure | Model enumeration across tenants | Same 404 for unknown and not-allowed models; `/v1/models` lists only the tenant's | v0.1 |
 | Information disclosure | Secrets or PII in prompts and logs | Logs exclude prompts and keys; PII redaction on input/output | v0.1 logs; redaction Phase 5 |
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
-| Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits built (in memory) |
+| Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress | Phase 4 Helm chart |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 |
@@ -96,7 +96,8 @@ hashes per tenant, and multi-region.
 | Token buckets, reserve-then-settle | Bursts up to a minute's worth; real usage is only known after the response | Estimate is rough (bytes / 4); debt after an under-estimate delays the next requests |
 | Every tenant must have both limits | A security gateway shouldn't default to unlimited | One more config field per deployment (`default_limits`) |
 | Over-limit-by-itself requests get 400, not 429 | Waiting can't help, and SDKs retry 429s | Differs from OpenAI, which uses 429 |
-| Rate-limit buckets in Redis (next) | Correct across multiple gateway replicas; memory backend means one replica | One more component; fail-closed (503) by default, configurable |
+| Rate-limit buckets in Redis, one Lua script per update | Correct across replicas; atomic; Redis's clock, so replica clock skew doesn't matter; keys expire when full | One more component, one round trip per check; fail-closed (503) by default, configurable; 0.5 s timeout |
+| Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
 
 ## Plan
 

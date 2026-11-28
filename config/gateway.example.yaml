@@ -16,8 +16,12 @@ default_limits:
   tokens_per_minute: 20000
 
 rate_limit:
-  backend: memory            # per process: run ONE gateway replica with it (Redis backend: next step)
+  backend: memory            # memory: per process, run ONE replica | redis: shared by all replicas
   on_limiter_error: closed   # if the limiter fails: closed = 503, open = allow unlimited and log
+  # Redis settings (used when backend: redis):
+  # redis_url_env: REDIS_URL         # env var holding the URL, e.g. redis://localhost:6379/0
+  # redis_key_prefix: "sag:rl:"
+  # redis_timeout_s: 0.5             # a slower Redis counts as a failure (see on_limiter_error)
 
 upstreams:
   p1-vllm:

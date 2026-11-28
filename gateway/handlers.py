@@ -20,6 +20,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import anyio
 import httpx
 from starlette.background import BackgroundTask
 from starlette.requests import Request
@@ -28,7 +29,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from .auth import KeyStore
 from .config import GatewayConfig, Route, Tenant
 from .errors import GatewayError
-from .ratelimit import Backend, MemoryBackend, RateLimiter
+from .ratelimit import Backend, MemoryBackend, RateLimiter, redis_backend_from_config
 
 log = logging.getLogger("gateway.access")
 errlog = logging.getLogger("gateway.error")
@@ -46,6 +47,8 @@ _USAGE_BUFFER_MAX = 1_048_576
 # Streamed responses are parsed event by event; if no event boundary appears within this many bytes,
 # parsing stops and the rest is passed through untouched.
 _SSE_EVENT_MAX = 65_536
+# Upper bound on settling tokens after a response (one Redis round trip normally).
+_SETTLE_TIMEOUT_S = 2.0
 
 
 class Gateway:
@@ -55,11 +58,18 @@ class Gateway:
                  limiter_backend: Backend | None = None) -> None:
         self.cfg = cfg
         self.keys = KeyStore(cfg)
-        self.limiter = RateLimiter(cfg, limiter_backend or MemoryBackend())
+        self._owned_backend = None  # a backend this gateway created and must close
+        if limiter_backend is None and cfg.rate_limit.backend == "memory":
+            limiter_backend = MemoryBackend()
+        # The Redis backend is created in start(), because it needs the env and the event loop.
+        self.limiter = RateLimiter(cfg, limiter_backend) if limiter_backend is not None else None
         self._transport = transport
         self.clients: dict[str, httpx.AsyncClient] = {}
 
     async def start(self) -> None:
+        if self.limiter is None:
+            self._owned_backend = redis_backend_from_config(self.cfg)
+            self.limiter = RateLimiter(self.cfg, self._owned_backend)
         for name, up in self.cfg.upstreams.items():
             headers = {}
             if up.api_key_env:
@@ -75,6 +85,8 @@ class Gateway:
     async def stop(self) -> None:
         for c in self.clients.values():
             await c.aclose()
+        if self._owned_backend is not None:
+            await self._owned_backend.aclose()
 
 
 def lifespan_for(gw: Gateway):
@@ -133,6 +145,13 @@ def _authorize_model(gw: Gateway, tenant: Tenant, body: dict) -> str:
     if model not in tenant.models or model not in gw.cfg.models:
         raise GatewayError(404, "model_not_found", f"Model {model!r} does not exist or is not available to this key.")
     return model
+
+
+async def _settle(gw: Gateway, tenant: str, reserved: int, actual: int) -> None:
+    """Settle tokens even if the request is being cancelled (client disconnected mid-stream): shielded
+    from cancellation, and bounded in time so a stuck backend can't hold the connection open."""
+    with anyio.move_on_after(_SETTLE_TIMEOUT_S, shield=True):
+        await gw.limiter.settle(tenant, reserved, actual)
 
 
 def _positive_int(body: dict, key: str) -> int | None:
@@ -335,7 +354,7 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
             raise GatewayError(502, "upstream_error", "The model backend returned an error.")
     except GatewayError as e:
         if reserved and tenant is not None:
-            await gw.limiter.settle(tenant.name, reserved, 0)  # nothing was generated
+            await _settle(gw, tenant.name, reserved, 0)  # nothing was generated
             fields["tokens_charged"] = 0
         fields.update(status=e.status, error=e.code, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
         _access_log(**fields)
@@ -367,7 +386,7 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
             # Upstream 4xx: nothing generated, refund. Otherwise charge the real usage if it arrived,
             # else keep the estimate (e.g. the client disconnected before the usage chunk).
             actual = 0 if status >= 400 else (tap.total if tap.total is not None else reserved)
-            await gw.limiter.settle(tenant.name, reserved, actual)
+            await _settle(gw, tenant.name, reserved, actual)
             fields.update(tokens_charged=actual, bytes_out=sent,
                           latency_ms=round((time.perf_counter() - t0) * 1000, 1))
             _access_log(**fields)
