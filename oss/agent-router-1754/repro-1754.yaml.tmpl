@@ -1,0 +1,78 @@
+# agent-router #1754 repro: the same token-ratelimit setup, with three extra backends so we can
+# separate the two things the reporter changed at once (fake -> real vLLM, FQDN -> IP endpoint).
+# Rendered by 01-install.sh (__VLLM_IP__, __FAKE_IP__, __MODEL__). Uses the example's Gateway,
+# BackendTrafficPolicy (5 rules keyed by x-tenant-id) and test upstream.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: repro-vllm-fqdn, namespace: default}
+spec:
+  endpoints:
+    - fqdn: {hostname: vllm.default.svc.cluster.local, port: 8000}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: repro-vllm-ip, namespace: default}
+spec:
+  endpoints:
+    - ip: {address: "__VLLM_IP__", port: 8000}     # vLLM pod IP, like the reporter's raw-IP backend
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata: {name: repro-fake-ip, namespace: default}
+spec:
+  endpoints:
+    - ip: {address: "__FAKE_IP__", port: 8080}     # test upstream pod IP
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata: {name: repro-vllm-fqdn, namespace: default}
+spec:
+  schema: {name: OpenAI}
+  backendRef: {name: repro-vllm-fqdn, kind: Backend, group: gateway.envoyproxy.io}
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata: {name: repro-vllm-ip, namespace: default}
+spec:
+  schema: {name: OpenAI}
+  backendRef: {name: repro-vllm-ip, kind: Backend, group: gateway.envoyproxy.io}
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata: {name: repro-fake-ip, namespace: default}
+spec:
+  schema: {name: OpenAI}
+  backendRef: {name: repro-fake-ip, kind: Backend, group: gateway.envoyproxy.io}
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIGatewayRoute
+metadata: {name: repro-1754, namespace: default}
+spec:
+  parentRefs:
+    - {name: envoy-ai-gateway-token-ratelimit, kind: Gateway, group: gateway.networking.k8s.io}
+  rules:
+    - matches:
+        - headers:
+            - {type: Exact, name: x-ai-eg-model, value: "__MODEL__"}
+            - {type: Exact, name: x-repro-backend, value: vllm-fqdn}
+      backendRefs: [{name: repro-vllm-fqdn}]
+    - matches:
+        - headers:
+            - {type: Exact, name: x-ai-eg-model, value: "__MODEL__"}
+            - {type: Exact, name: x-repro-backend, value: vllm-ip}
+      backendRefs: [{name: repro-vllm-ip}]
+    - matches:
+        - headers:
+            - {type: Exact, name: x-ai-eg-model, value: rate-limit-funky-model}
+            - {type: Exact, name: x-repro-backend, value: fake-ip}
+      backendRefs: [{name: repro-fake-ip}]
+  # Identical to the example's route, so every rule in its BackendTrafficPolicy finds its metadata key.
+  llmRequestCosts:
+    - {metadataKey: llm_input_token, type: InputToken}
+    - {metadataKey: llm_cached_input_token, type: CachedInputToken}
+    - {metadataKey: llm_cache_creation_input_token, type: CacheCreationInputToken}
+    - {metadataKey: llm_output_token, type: OutputToken}
+    - {metadataKey: llm_total_token, type: TotalToken}
+    - metadataKey: llm_cel_calculated_token
+      type: CEL
+      cel: "input_tokens == uint(3) ? 100000000 : 0"

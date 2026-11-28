@@ -1,0 +1,40 @@
+
+fake-fqdn  (tenant t-fake-fqdn-432d49)
+  req 1: HTTP 200  remaining=10  prompt_tokens=1  66 ms
+  req 2: HTTP 200  remaining=0  prompt_tokens=1  10 ms
+  req 3: HTTP 429  remaining=0  prompt_tokens=None  10 ms
+  req 4: HTTP 429  remaining=0  prompt_tokens=None  9 ms
+  -> cost APPLIED
+
+fake-ip  (tenant t-fake-ip-432d49)
+  req 1: HTTP 200  remaining=10  prompt_tokens=1  12 ms
+  req 2: HTTP 200  remaining=0  prompt_tokens=1  9 ms
+  req 3: HTTP 429  remaining=0  prompt_tokens=None  7 ms
+  req 4: HTTP 429  remaining=0  prompt_tokens=None  8 ms
+  -> cost APPLIED
+
+vllm-fqdn-short  (tenant t-vllm-fqdn-short-432d49)
+  req 1: HTTP 200  remaining=10  prompt_tokens=15  347 ms
+  req 2: HTTP 429  remaining=0  prompt_tokens=None  8 ms
+  req 3: HTTP 429  remaining=0  prompt_tokens=None  9 ms
+  -> cost APPLIED
+
+vllm-fqdn-long  (tenant t-vllm-fqdn-long-432d49)
+  req 1: HTTP 200  remaining=10  prompt_tokens=15  4794 ms
+  req 2: HTTP 429  remaining=0  prompt_tokens=None  8 ms
+  req 3: HTTP 429  remaining=0  prompt_tokens=None  9 ms
+  -> cost APPLIED
+
+vllm-ip-short  (tenant t-vllm-ip-short-432d49)
+  req 1: HTTP 200  remaining=10  prompt_tokens=15  44 ms
+  req 2: HTTP 429  remaining=0  prompt_tokens=None  7 ms
+  req 3: HTTP 429  remaining=0  prompt_tokens=None  6 ms
+  -> cost APPLIED
+
+vllm-ip-long  (tenant t-vllm-ip-long-432d49)
+  req 1: HTTP 200  remaining=10  prompt_tokens=15  5008 ms
+  req 2: HTTP 429  remaining=0  prompt_tokens=None  9 ms
+  req 3: HTTP 429  remaining=0  prompt_tokens=None  7 ms
+  -> cost APPLIED
+
+summary: {'fake-fqdn': 'applied', 'fake-ip': 'applied', 'vllm-fqdn-short': 'applied', 'vllm-fqdn-long': 'applied', 'vllm-ip-short': 'applied', 'vllm-ip-long': 'applied'}

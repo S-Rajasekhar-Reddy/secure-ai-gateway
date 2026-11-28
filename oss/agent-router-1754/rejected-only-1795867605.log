@@ -1,0 +1,13 @@
+Envoy pod: envoy-default-envoy-ai-gateway-token-ratelimit-e3ed7007-755jfnp (fresh process), UTC 12:07:20
+step 1, 8 successful requests (each uses 15 input tokens, limit 10): 200 200 200 200 200 200 200 200 
+step 2, same 8 tenants again (expect 429):                       429 429 429 429 429 429 429 429 
+Invalid hits_addend lines: after step 1 = 0, after step 2 = 6   (8 events -> 4 lines)
+access log for the rejected requests (first 3):
+  (none)
+warning lines:
+[2026-11-28 12:07:23.799][32][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugproto  
+[2026-11-28 12:07:23.799][32][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugproto  
+[2026-11-28 12:07:23.799][32][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugproto  
+[2026-11-28 12:07:23.805][34][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugproto  
+[2026-11-28 12:07:23.815][31][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugproto  
+[2026-11-28 12:07:23.831][57][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugproto  

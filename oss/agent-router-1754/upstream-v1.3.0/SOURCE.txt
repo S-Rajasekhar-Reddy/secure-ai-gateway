@@ -1,0 +1,5 @@
+Files copied unmodified from theagentrouter/agent-router tag v1.3.0 (git blob ids):
+  7f373dba9da7af76aff8a64afd80476564b7ea9c  manifests/envoy-gateway-values.yaml
+  92468fccfeb83879a492e2ac3c7312ed13459429  examples/token_ratelimit/envoy-gateway-values-addon.yaml
+  82f6bf9ff6ac63d58985fcc946969339e717d95b  examples/token_ratelimit/redis.yaml
+  eecf015ae87c510eca07ee43eb22d8a221f81abc  examples/token_ratelimit/token_ratelimit.yaml

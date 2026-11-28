@@ -1,0 +1,70 @@
+  0 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     75 ms  probe=429
+  1 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    296 ms  probe=429
+  2 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2920 ms  probe=429
+  3 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     39 ms  probe=429
+  4 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    396 ms  probe=429
+  5 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   3138 ms  probe=429
+  6 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     43 ms  probe=429
+  7 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    408 ms  probe=429
+  8 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   3164 ms  probe=429
+  9 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     40 ms  probe=429
+ 10 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    409 ms  probe=429
+ 11 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   3181 ms  probe=429
+ 12 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     39 ms  probe=429
+ 13 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    409 ms  probe=429
+ 14 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   3207 ms  probe=429
+ 15 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     31 ms  probe=429
+ 16 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    363 ms  probe=429
+ 17 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2556 ms  probe=429
+ 18 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     33 ms  probe=429
+ 19 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    307 ms  probe=429
+ 20 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2679 ms  probe=429
+ 21 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     36 ms  probe=429
+ 22 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    309 ms  probe=429
+ 23 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2539 ms  probe=429
+ 24 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     34 ms  probe=429
+ 25 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    302 ms  probe=429
+ 26 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2715 ms  probe=429
+ 27 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     34 ms  probe=429
+ 28 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    296 ms  probe=429
+ 29 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2763 ms  probe=429
+ 30 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     35 ms  probe=429
+ 31 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    321 ms  probe=429
+ 32 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2941 ms  probe=429
+ 33 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     36 ms  probe=429
+ 34 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    303 ms  probe=429
+ 35 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2961 ms  probe=429
+ 36 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     37 ms  probe=429
+ 37 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    333 ms  probe=429
+ 38 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   3085 ms  probe=429
+ 39 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     34 ms  probe=429
+ 40 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    493 ms  probe=429
+ 41 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2690 ms  probe=429
+ 42 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     37 ms  probe=429
+ 43 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    303 ms  probe=429
+ 44 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2690 ms  probe=429
+ 45 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     34 ms  probe=429
+ 46 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    301 ms  probe=429
+ 47 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2725 ms  probe=429
+ 48 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     34 ms  probe=429
+ 49 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    305 ms  probe=429
+ 50 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2645 ms  probe=429
+ 51 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     35 ms  probe=429
+ 52 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    304 ms  probe=429
+ 53 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2537 ms  probe=429
+ 54 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     31 ms  probe=429
+ 55 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    291 ms  probe=429
+ 56 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2422 ms  probe=429
+ 57 max_tokens=  1 chunks=  3 done=True usage_prompt=15 err=None     34 ms  probe=429
+ 58 max_tokens= 16 chunks= 18 done=True usage_prompt=15 err=None    304 ms  probe=429
+ 59 max_tokens=128 chunks=130 done=True usage_prompt=15 err=None   2633 ms  probe=429
+
+summary: {'trials': 60, 'stream_complete': 60, 'stream_error': 0, 'cost_charged': 60, 'cost_lost': 0}
+  max_tokens=  1: trials=20 cost_lost=0 incomplete_streams=0
+  max_tokens= 16: trials=20 cost_lost=0 incomplete_streams=0
+  max_tokens=128: trials=20 cost_lost=0 incomplete_streams=0
+== Envoy warnings since 2026-11-28T11:54:38Z (pod envoy-default-envoy-ai-gateway-token-ratelimit-e3ed7007-75b2jpg, container envoy)
+Invalid hits_addend: 3
+[2026-11-28 11:54:38.991][51][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugonly  
+[2026-11-28 11:55:00.073][69][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugonly  
+[2026-11-28 11:55:41.552][40][warning][config] [source/extensions/filters/common/ratelimit_config/ratelimit_config.cc:232] Invalid hits_addend: goo.gle/debugonly  

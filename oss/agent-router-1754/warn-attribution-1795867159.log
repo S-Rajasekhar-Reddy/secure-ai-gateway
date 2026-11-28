@@ -1,0 +1,22 @@
+== Access log with each request's cost metadata (this rolls a new Envoy pod)
+envoyproxy.gateway.envoyproxy.io/envoy-ai-gateway-token-ratelimit patched
+
+== Phase A: plain requests, tenants warnA-1795867159-0..7 (fresh Envoy process)
+statuses: 200 200 200 200 200 200 200 200 
+Invalid hits_addend lines: 0  (0 -> 0 events, 4 -> 8 events)
+access log (first 2):
+ACCESS code=200 flags=- tenant=warnA-1795867159-0 md={"ai_service_backend_name":"default/repro-vllm-fqdn","backend_name":"default/repro-vllm-fqdn/route/repro-1754/rule/0/ref/0","llm_cache_creation_input_token":0,"llm_cached_input_token":0,"llm_cel_calculated_token":0,"llm_input_token":15,"llm_output_token":1,"llm_total_token":16,"model_name_override":"Qwen/Qwen3-8B-FP8","response_model":"Qwen/Qwen3-8B-FP8","route_name":"default/repro-1754"}
+
+== Phase B: stream requests, tenants warnB-1795867159-0..7 (fresh Envoy process)
+statuses: 200 200 200 200 200 200 200 200 
+Invalid hits_addend lines: 0  (0 -> 0 events, 4 -> 8 events)
+access log (first 2):
+ACCESS code=200 flags=- tenant=warnB-1795867159-0 md={"ai_service_backend_name":"default/repro-vllm-fqdn","backend_name":"default/repro-vllm-fqdn/route/repro-1754/rule/0/ref/0","content_length":180,"llm_cache_creation_input_token":0,"llm_cached_input_token":0,"llm_cel_calculated_token":0,"llm_input_token":15,"llm_output_token":1,"llm_total_token":16,"model_name_override":"Qwen/Qwen3-8B-FP8","response_model":"Qwen/Qwen3-8B-FP8","route_name":"default/repro-1754","token_latency_itl":0,"token_latency_ttft":252}
+
+== Phase C: plain requests, tenants warnA-1795867159-0..7 (fresh Envoy process)
+statuses: 200 200 200 200 200 200 200 200 
+Invalid hits_addend lines: 0  (0 -> 0 events, 4 -> 8 events)
+access log (first 2):
+ACCESS code=200 flags=- tenant=warnA-1795867159-0 md={"ai_service_backend_name":"default/repro-vllm-fqdn","backend_name":"default/repro-vllm-fqdn/route/repro-1754/rule/0/ref/0","llm_cache_creation_input_token":0,"llm_cached_input_token":0,"llm_cel_calculated_token":0,"llm_input_token":15,"llm_output_token":1,"llm_total_token":16,"model_name_override":"Qwen/Qwen3-8B-FP8","response_model":"Qwen/Qwen3-8B-FP8","route_name":"default/repro-1754"}
+
+log saved: /home/tamms/oss/agent-router-1754/warn-attribution-1795867159.log
