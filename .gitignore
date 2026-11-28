@@ -1,7 +1,29 @@
+# Python
 __pycache__/
 *.pyc
+*.egg-info/
+build/
+dist/
 .venv/
 .pytest_cache/
-*.egg-info/
-config/gateway.yaml
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local config and secrets: only the example config is tracked
+config/*.yaml
+!config/gateway.example.yaml
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local tooling
+dump.rdb
+*.patch
+*:Zone.Identifier
+.vscode/
+.idea/
+.DS_Store
