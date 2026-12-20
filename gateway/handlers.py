@@ -47,6 +47,9 @@ _USAGE_BUFFER_MAX = 1_048_576
 # Streamed responses are parsed event by event; if no event boundary appears within this many bytes,
 # parsing stops and the rest is passed through untouched.
 _SSE_EVENT_MAX = 65_536
+# An SSE event ends at a blank line; lines may end in CRLF, LF or CR (WHATWG SSE spec). Atomic groups
+# keep a CRLF from being read as two line endings.
+_SSE_EVENT_END = re.compile(rb"(?>\r\n|\r|\n)(?>\r\n|\r|\n)")
 # Upper bound on settling tokens after a response (one Redis round trip normally).
 _SETTLE_TIMEOUT_S = 2.0
 
@@ -226,23 +229,30 @@ class _UsageTap:
         if self._passthrough:
             return chunk
         self._buf += chunk
-        out = bytearray()
-        while (i := self._buf.find(b"\n\n")) >= 0:
-            event = bytes(self._buf[:i + 2])
-            del self._buf[:i + 2]
-            if not self._usage_event(event):
-                out += event
+        out = self._drain(final=False)
         if len(self._buf) > _SSE_EVENT_MAX:
             out += self._buf
             self._buf.clear()
             self._passthrough = True
         return bytes(out)
 
+    def _drain(self, final: bool) -> bytearray:
+        out = bytearray()
+        while m := _SSE_EVENT_END.search(self._buf):
+            end = m.end()
+            if not final and end == len(self._buf) and self._buf.endswith(b"\r"):
+                break  # a trailing CR may be the first half of a CRLF; wait for the next chunk
+            event = bytes(self._buf[:end])
+            del self._buf[:end]
+            if not self._usage_event(event):
+                out += event
+        return out
+
     def _usage_event(self, event: bytes) -> bool:
         """Record usage from an SSE event; True if the event should be dropped."""
         if b'"usage"' not in event:
             return False
-        data = b"".join(line[5:].strip() for line in event.split(b"\n") if line.startswith(b"data:"))
+        data = b"".join(line[5:].strip() for line in event.splitlines() if line.startswith(b"data:"))
         try:
             obj = json.loads(data)
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -255,7 +265,10 @@ class _UsageTap:
 
     def finish(self) -> bytes:
         if self.stream:
-            rest = bytes(self._buf)
+            if self._passthrough:
+                rest = bytes(self._buf)
+            else:
+                rest = bytes(self._drain(final=True) + self._buf)
             self._buf.clear()
             return rest
         if not self._passthrough:

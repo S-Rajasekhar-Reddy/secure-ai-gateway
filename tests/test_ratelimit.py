@@ -253,6 +253,47 @@ def test_default_max_tokens_must_fit_cap():
         limited_cfg(default_max_tokens=5000)
 
 
+_USAGE_EVENTS = [b'data: {"choices":[{"delta":{"content":"Hi"}}]}',
+                 b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}',
+                 b"data: [DONE]"]
+
+
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("chunk_size", [1, 3, 4096])
+def test_usage_tap_handles_any_line_ending_and_chunking(eol, chunk_size):
+    from gateway.handlers import _UsageTap
+    events = [e + eol + eol for e in _USAGE_EVENTS]
+    sse = b"".join(events)
+    tap = _UsageTap(stream=True, strip_usage_chunk=True)
+    out = b"".join(tap.feed(sse[i:i + chunk_size]) for i in range(0, len(sse), chunk_size)) + tap.finish()
+    assert tap.total == 7
+    assert out == events[0] + events[2]  # only the injected usage event is removed, bytes otherwise intact
+
+
+def test_usage_tap_crlf_multiline_event_is_one_event():
+    from gateway.handlers import _UsageTap
+    sse = (b'data: {"choices":[],\r\ndata: "usage":{"total_tokens":9}}\r\n\r\n'
+           b"data: [DONE]\r\n\r\n")
+    tap = _UsageTap(stream=True, strip_usage_chunk=True)
+    out = b"".join(tap.feed(sse[i:i + 1]) for i in range(len(sse))) + tap.finish()
+    assert tap.total == 9 and out == b"data: [DONE]\r\n\r\n"
+
+
+def test_usage_tap_crlf_stream_is_not_held_back():
+    from gateway.handlers import _UsageTap
+    tap = _UsageTap(stream=True, strip_usage_chunk=False)
+    first = b'data: {"choices":[{"delta":{"content":"Hi"}}]}\r\n\r\n'
+    assert tap.feed(first) == first  # forwarded at once, not buffered toward the 64 KiB fallback
+
+
+def test_usage_tap_cr_usage_event_at_end_of_stream_is_counted():
+    from gateway.handlers import _UsageTap
+    tap = _UsageTap(stream=True, strip_usage_chunk=True)
+    sse = b'data: {"choices":[],"usage":{"total_tokens":5}}\r\r'
+    out = tap.feed(sse) + tap.finish()  # trailing CR held by feed, resolved by finish
+    assert tap.total == 5 and out == b""
+
+
 def test_usage_tap_handles_events_split_across_chunks():
     from gateway.handlers import _UsageTap
     sse = (b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'

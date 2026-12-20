@@ -36,9 +36,11 @@ client (OpenAI SDK) ──HTTPS──▶ gateway ──HTTP (in-cluster)──�
 
 Request path for `/v1/chat/completions` and `/v1/completions`:
 
-1. Request id: the gateway always mints one and forwards it (vLLM uses it as its own request id, so a
-   caller-chosen id could collide across tenants). The caller's `X-Request-ID` is logged as
-   `client_request_id` if it is safe to log (`[A-Za-z0-9._-]{1,64}`).
+1. Request id: the gateway always mints one and forwards it, so every log line, error body and vLLM
+   response (`chatcmpl-<id>`) carries an id the gateway chose and knows is unique. vLLM (v0.30.0+)
+   already adds randomness to its internal id, so this is about trustworthy logs, not about callers
+   colliding inside vLLM. The caller's `X-Request-ID` is logged as `client_request_id` if it is safe to
+   log (`[A-Za-z0-9._-]{1,64}`).
 2. Authenticate `Authorization: Bearer sk-gw-…` → tenant (401 otherwise).
 3. Requests per minute (429), checked before the body is read so floods are refused cheaply.
 4. Require `Content-Type: application/json` (415) and enforce the body limit (413), both from the
@@ -99,6 +101,8 @@ hashes per tenant, and multi-region.
 | Every tenant must have both limits | A security gateway shouldn't default to unlimited | One more config field per deployment (`default_limits`) |
 | Over-limit-by-itself requests get 400, not 429 | Waiting can't help, and SDKs retry 429s | Differs from OpenAI, which uses 429 |
 | Rate-limit buckets in Redis, one Lua script per update | Correct across replicas; atomic; Redis's clock, so replica clock skew doesn't matter; keys expire when full | One more component, one round trip per check; fail-closed (503) by default, configurable; 0.5 s timeout |
+| SSE events split on any blank line (LF, CRLF or CR endings) | The spec allows all three; splitting only on `\n\n` would hold a CRLF stream back and charge the estimate instead of real usage | A trailing CR is held until the next chunk (or the end of the stream) in case it starts a CRLF |
+| Upstream client stays on `httpx`; tests add `httpx2` | Starlette's TestClient now prefers `httpx2` and warns on `httpx`; the proxy path doesn't need to move | Two HTTP libraries in the dev environment |
 | Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
