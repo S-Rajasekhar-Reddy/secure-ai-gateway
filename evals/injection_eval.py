@@ -136,7 +136,8 @@ def main() -> None:
         return
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "gateway", "evals"]).returncode:
+        # evals/results/ is this script's own output, not code: it doesn't make the run "dirty"
+        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "gateway", "evals", ":!evals/results"]).returncode:
             commit += "-dirty"
     except OSError:
         commit = "unknown"

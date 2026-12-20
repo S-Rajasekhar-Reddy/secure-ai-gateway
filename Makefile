@@ -1,4 +1,4 @@
-.PHONY: install test eval run key image image-import chart-lint deploy undeploy status live-check-k3s lockdown-test
+.PHONY: install test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s lockdown-test
 
 # Local k3s (same cluster as the P1 vLLM platform)
 export KUBECONFIG ?= /etc/rancher/k3s/k3s.yaml
@@ -52,6 +52,9 @@ eval:  ## Measure the detectors: PII/secrets (seeded synthetic) and injection (d
 
 live-check-k3s:  ## OpenAI SDK check against the deployed gateway (phase 4 done criterion)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/k3s-live-check.sh
+
+live-check-inspection-k3s:  ## Input/output inspection check against the deployed gateway (phase 5)
+	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/k3s-live-check-inspection.sh
 
 lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/lockdown-test.sh $${MODE:-on}
