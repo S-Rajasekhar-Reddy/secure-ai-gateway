@@ -1,0 +1,265 @@
+{
+  "meta": {
+    "seed": 20261220,
+    "samples": 3160,
+    "commit": "a8c8c07",
+    "machine": "x86_64 CPython 3.12.3"
+  },
+  "per_type": {
+    "private_key": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "aws_access_key": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "github_token": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "api_key": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "jwt": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "email": {
+      "tp": 178,
+      "fp": 0,
+      "fn": 22,
+      "precision": 1.0,
+      "recall": 0.89
+    },
+    "card_number": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "aadhaar": {
+      "tp": 159,
+      "fp": 0,
+      "fn": 41,
+      "precision": 1.0,
+      "recall": 0.795
+    },
+    "pan": {
+      "tp": 200,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "phone": {
+      "tp": 188,
+      "fp": 40,
+      "fn": 12,
+      "precision": 0.8246,
+      "recall": 0.94
+    }
+  },
+  "overall": {
+    "tp": 1925,
+    "fp": 40,
+    "fn": 75,
+    "precision": 0.9796,
+    "recall": 0.9625
+  },
+  "expected_misses": {
+    "email": {
+      "samples": 22,
+      "detected_anyway": 0
+    },
+    "phone": {
+      "samples": 12,
+      "detected_anyway": 0
+    },
+    "aadhaar": {
+      "samples": 41,
+      "detected_anyway": 0
+    }
+  },
+  "negatives": {
+    "aadhaar_checksum_fail": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "aadhaar_masked": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "aws_in_prose": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "aws_key_too_short": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "base64_blob": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "benign": {
+      "samples": 200,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "card_luhn_fail": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "card_luhn_ok_no_issuer": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "email_at_handle": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "email_no_tld": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "git_sha": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "gstin": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "ifsc": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "invoice_10_digit": {
+      "samples": 40,
+      "flagged": 40,
+      "rate": 1.0,
+      "as": {
+        "phone": 40
+      }
+    },
+    "ipv4": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "isbn13": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "iso_datetime": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "jwt_like_not_json": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "order_id": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "pan_bad_holder_letter": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "price_inr": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "sk_too_short": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "unix_timestamp": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "uuid": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    },
+    "version": {
+      "samples": 40,
+      "flagged": 0,
+      "rate": 0.0,
+      "as": {}
+    }
+  },
+  "negatives_overall": {
+    "samples": 1160,
+    "flagged": 40,
+    "rate": 0.0345
+  },
+  "timing_us": {
+    "p50": 10.5,
+    "p99": 80.1,
+    "max": 127.1
+  }
+}
