@@ -46,8 +46,9 @@ status:
 	helm list -n $(NAMESPACE)
 	kubectl -n $(NAMESPACE) get pods,svc,networkpolicy -l app.kubernetes.io/instance=$(RELEASE)
 
-eval:  ## Measure the secret/PII detectors on the seeded dataset; writes evals/results/pii.{md,json}
+eval:  ## Measure the detectors: PII/secrets (seeded synthetic) and injection (deepset); writes evals/results/
 	python -m evals.pii_eval
+	python -m evals.injection_eval
 
 live-check-k3s:  ## OpenAI SDK check against the deployed gateway (phase 4 done criterion)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/k3s-live-check.sh

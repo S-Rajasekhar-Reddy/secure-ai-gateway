@@ -354,7 +354,7 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         max_output = _apply_output_policy(body, route)
         # Content inspection before the token estimate, so the estimate uses the redacted text.
         if (policy := gw.cfg.input_policy_for(tenant)) is not None:
-            fields.update(inspect_input(body, policy).log_fields())
+            fields.update(inspect_input(body, policy, gw.cfg.inspection.injection_threshold).log_fields())
         if gw.cfg.output_policy_for(tenant) is not None and _wants_logprobs(body):
             # Logprobs list every generated token, so they would carry the text output inspection redacts.
             raise GatewayError(400, "logprobs_not_supported",

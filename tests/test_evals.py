@@ -23,3 +23,14 @@ def test_quality_floor_and_known_gap_labels():
     assert {g for g, v in r["negatives"].items() if v["flagged"]} == {"invoice_10_digit"}
     # A form labelled as a known gap must really be missed; if a detector starts catching it, relabel it.
     assert all(v["detected_anyway"] == 0 for v in r["expected_misses"].values())
+
+
+def test_injection_eval_on_committed_data():
+    """Runs once the deepset files are committed (python -m evals.fetch_injection_data)."""
+    import pytest
+    from evals.injection_eval import DATA, evaluate
+    if not (DATA / "test.jsonl").exists():
+        pytest.skip("deepset data not downloaded")
+    r, train, test = evaluate(0.5)
+    assert (len(train), len(test)) == (546, 116)
+    assert r["benign_set"]["fpr"] <= 0.05

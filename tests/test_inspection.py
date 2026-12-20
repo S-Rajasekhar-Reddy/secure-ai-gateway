@@ -3,7 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from gateway.config import DirectionPolicy
+from gateway.config import InputPolicy
 from gateway.errors import GatewayError
 from gateway.inspection import inspect_input
 
@@ -13,7 +13,7 @@ CHAT = "/v1/chat/completions"
 COMPLETIONS = "/v1/completions"
 H = {"authorization": f"Bearer {KEY_A}"}
 AWS = "AKIAIOSFODNN7EXAMPLE"
-DEFAULT = DirectionPolicy(secrets="block", pii="redact")
+DEFAULT = InputPolicy(secrets="block", pii="redact", injection="flag")
 
 
 def chat(content, model="Qwen/Qwen3-8B-FP8"):
@@ -65,14 +65,14 @@ def test_block_raises_and_leaves_body_untouched():
 
 def test_flag_counts_without_changing_text():
     body = chat("mail a@b.io")
-    report = inspect_input(body, DirectionPolicy(secrets="flag", pii="flag"))
+    report = inspect_input(body, InputPolicy(secrets="flag", pii="flag"))
     assert body["messages"][0]["content"] == "mail a@b.io"
     assert report.log_fields()["input_actions"] == {"pii": "flag"}
 
 
 def test_off_ignores_category():
     body = chat(f"mail a@b.io key {AWS}")
-    report = inspect_input(body, DirectionPolicy(secrets="off", pii="redact"))
+    report = inspect_input(body, InputPolicy(secrets="off", pii="redact"))
     assert body["messages"][0]["content"] == f"mail [EMAIL_1] key {AWS}"
     assert report.log_fields()["input_findings"] == {"email": 1}
 
@@ -89,8 +89,8 @@ def test_policy_merge_tenant_over_gateway_over_builtin():
     raw["tenants"][1]["inspection"] = {"input": {"secrets": "redact"}}
     cfg = type(cfg).model_validate(raw)
     a, b = cfg.tenants
-    assert cfg.input_policy_for(a) == DirectionPolicy(secrets="block", pii="flag")
-    assert cfg.input_policy_for(b) == DirectionPolicy(secrets="redact", pii="flag")
+    assert cfg.input_policy_for(a) == InputPolicy(secrets="block", pii="flag", injection="flag")
+    assert cfg.input_policy_for(b) == InputPolicy(secrets="redact", pii="flag", injection="flag")
 
 
 def test_inspection_can_be_disabled_and_rejects_unknown_actions():
@@ -98,7 +98,11 @@ def test_inspection_can_be_disabled_and_rejects_unknown_actions():
     with pytest.raises(ValidationError):
         make_cfg(inspection={"input": {"pii": "mask"}})
     with pytest.raises(ValidationError):
-        make_cfg(inspection={"input": {"injection": "flag"}})  # not built yet, so not configurable
+        make_cfg(inspection={"output": {"injection": "flag"}})  # injection is an input-only category
+    with pytest.raises(ValidationError):
+        make_cfg(inspection={"input": {"injection": "redact"}})  # nothing to redact
+    with pytest.raises(ValidationError):
+        make_cfg(inspection={"injection_threshold": 0})
 
 
 # ---------------------------------------------------------------- through the gateway

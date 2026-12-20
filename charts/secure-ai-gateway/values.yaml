@@ -28,7 +28,8 @@ config:
   # Request inspection: redact | block | flag | off per category (see config/gateway.example.yaml).
   inspection:
     enabled: true
-    input: {secrets: block, pii: redact}
+    input: {secrets: block, pii: redact, injection: flag}
+    injection_threshold: 0.5
     output: {secrets: redact, pii: redact}
     stream_holdback_chars: 256
   upstreams: {}

@@ -2,7 +2,7 @@
 
 Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
 image and Helm chart on k3s. Phase 5 in progress: secrets and PII inspection of requests and of model
-output (streamed and not) built and measured (20 Dec); the injection scorer is next.
+output (streamed and not) built and measured (20 Dec); injection heuristics built, being measured.
 
 ## Problem
 
@@ -121,7 +121,7 @@ injection, with numbers for how well each detector works.
 |---|---|---|
 | `secrets` | AWS access keys, GitHub tokens, OpenAI-style `sk-` keys, PEM private-key blocks, JWTs | Prefix/format regexes; JWTs must decode to a JSON header |
 | `pii` | Emails, phone numbers (India and E.164), payment cards, Aadhaar, PAN | Regexes plus checksums: Luhn for cards, Verhoeff for Aadhaar, format for PAN. Checksums keep random digit strings (order ids, timestamps) from matching |
-| `injection` | Instruction override ("ignore previous instructions"), role/system impersonation, delimiter and fake-transcript tricks | Explainable heuristic score per message; action above a configurable threshold. A small classifier model is a stretch goal |
+| `injection` | Instruction override ("ignore previous instructions", English and common German forms), role hijack, prompt extraction, restriction removal, system/role-marker impersonation, fake transcripts, authority claims, delimiter escapes | 13 named, weighted rules (`gateway/injection.py`) on normalized text (NFKC, lower case, zero-width characters removed, "i g n o r e" joined); score = 1 - Π(1 - weight); action at or above `injection_threshold` (0.5). Only user and tool messages and completion prompts are scored: system/developer messages come from the tenant's own app. A small classifier model is a stretch goal |
 
 **Where it runs**
 
@@ -151,15 +151,17 @@ which SDKs already understand and which works the same for streamed and non-stre
 20 Dec, replacing the planned error event). Placeholders are not mapped back to the original values (v1).
 
 Defaults (overridable per tenant). Output defaults to `redact` for secrets too: the request was fine and
-the tokens are spent, so the answer is kept with the secret removed. The injection settings are planned and
-the config rejects them until they exist:
+the tokens are spent, so the answer is kept with the secret removed. Injection defaults to `flag`: heuristics
+miss paraphrases and misfire on people discussing attacks, so blocking is a per-tenant choice. The score and
+the rules that fired are logged whenever any rule fires (even below the threshold) for tuning; a block
+returns 400 `prompt_injection_suspected` without naming the rule, so callers can't rephrase around it.
 
 ```yaml
 inspection:
   enabled: true
   stream_holdback_chars: 256
-  injection_threshold: 0.5       # planned (injection scorer)
-  input:  {secrets: block,  pii: redact, injection: flag}   # injection: planned
+  injection_threshold: 0.5
+  input:  {secrets: block,  pii: redact, injection: flag}   # injection: block | flag | off
   output: {secrets: redact, pii: redact}
 tenants:
   - name: demo

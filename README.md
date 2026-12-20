@@ -7,8 +7,8 @@ controls and an audit trail in front of a model server, so teams can share one G
 access, routing, streaming proxy to vLLM, per-tenant rate limits (in memory or in Redis), and a
 container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
-In progress (phase 5): secret and PII inspection of requests and model output is built and measured
-(see below); prompt-injection detection is next.
+In progress (phase 5): secret and PII inspection of requests and model output is built and measured;
+prompt-injection heuristics are built and being measured on a public dataset.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -38,6 +38,11 @@ Design and threat model: [docs/design.md](docs/design.md).
   ~256 characters arriving together. Default: redact. `block` ends the choice with
   `finish_reason: "content_filter"`. Responses that can't be inspected fail closed (502), and
   `logprobs` are refused while output inspection is on (they would carry the unredacted tokens).
+- **Prompt-injection heuristics:** 13 named, weighted rules (instruction override in English and German,
+  role hijack, prompt extraction, role-marker impersonation, fake transcripts...) on normalized text, so
+  zero-width characters and "i g n o r e" don't slip past. Scored on user and tool messages, not on the
+  app's own system prompt. Default `flag` (score and rules logged); `block` per tenant. Heuristics only
+  catch the obvious: see the measured miss rate in [evals/results](evals/results).
 - **Input limits:** JSON only, body size cap enforced while reading.
 - **Request smuggling guard:** the body is parsed once and re-serialized before forwarding, so the backend sees exactly what was checked.
 - **Backend errors hidden:** upstream 5xx, 401 and 403 become a generic `502`; connection errors `502`, timeouts `504`.
@@ -122,10 +127,11 @@ gateway/ratelimit.py  per-tenant token buckets (requests/min, tokens/min)
 gateway/detectors.py  secret and PII detectors (regexes + checksums), redaction
 gateway/inspection.py request-text inspection: redact / block / flag per tenant policy
 gateway/output_filter.py  model-output inspection: whole responses and streams (holdback window)
+gateway/injection.py  prompt-injection heuristics (named, weighted rules; explainable score)
 gateway/app.py        FastAPI app (what you deploy)
 gateway/asgi.py       same handlers on plain Starlette (tests)
 gateway/keys.py       key generation CLI
-evals/                seeded synthetic dataset + scorer for the detectors (make eval)
+evals/                detector evals: seeded PII/secret set, deepset injection set, benign set (make eval)
 tests/                unit and proxy tests (fake upstream; real redis-server if installed)
 scripts/live_check.py OpenAI SDK check against a running gateway (auth, limits, streaming)
 scripts/live_check_inspection.py  same, for input and output inspection

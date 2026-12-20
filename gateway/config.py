@@ -68,30 +68,38 @@ class DirectionPolicy(_Strict):
 
     def over(self, base: "DirectionPolicy") -> "DirectionPolicy":
         """This policy's fields, falling back to `base` field by field."""
-        return DirectionPolicy(secrets=self.secrets or base.secrets, pii=self.pii or base.pii)
+        return type(self)(**{k: getattr(self, k) or getattr(base, k) for k in type(self).model_fields})
 
     def action(self, category: str) -> str:
-        return getattr(self, category) or "off"
+        return getattr(self, category, None) or "off"
+
+
+class InputPolicy(DirectionPolicy):
+    """Request side: also prompt injection (block or flag; there's nothing to redact)."""
+    injection: Literal["block", "flag", "off"] | None = None
 
 
 # Built-in defaults (docs/design.md, phase 5): a secret in a prompt is almost always a mistake, so block
-# it; personal data is replaced with placeholders so the request still works.
-DEFAULT_INPUT_POLICY = DirectionPolicy(secrets="block", pii="redact")
+# it; personal data is replaced with placeholders so the request still works; injection heuristics miss
+# and misfire too often to block by default, so they are logged.
+DEFAULT_INPUT_POLICY = InputPolicy(secrets="block", pii="redact", injection="flag")
 # Output: the request was fine and tokens were spent, so the default keeps the response and redacts.
 DEFAULT_OUTPUT_POLICY = DirectionPolicy(secrets="redact", pii="redact")
 
 
 class InspectionSettings(_Strict):
     enabled: bool = True
-    input: DirectionPolicy = DirectionPolicy()
+    input: InputPolicy = InputPolicy()
     output: DirectionPolicy = DirectionPolicy()
     # Streams: text is released once it is this many characters behind the newest text (and never in the
     # middle of a finding). Larger catches longer values split across chunks; smaller delays text less.
     stream_holdback_chars: int = Field(default=256, ge=32, le=4096)
+    # Injection score (0-1, gateway/injection.py) at or above which the injection action applies.
+    injection_threshold: float = Field(default=0.5, gt=0, le=1)
 
 
 class TenantInspection(_Strict):
-    input: DirectionPolicy = DirectionPolicy()
+    input: InputPolicy = InputPolicy()
     output: DirectionPolicy = DirectionPolicy()
 
 
@@ -141,7 +149,7 @@ class GatewayConfig(_Strict):
         return Limits(requests_per_minute=t.requests_per_minute or d.requests_per_minute,
                       tokens_per_minute=t.tokens_per_minute or d.tokens_per_minute)
 
-    def input_policy_for(self, tenant: Tenant) -> DirectionPolicy | None:
+    def input_policy_for(self, tenant: Tenant) -> InputPolicy | None:
         """Effective request-text policy (tenant over gateway over built-in defaults); None if disabled."""
         if not self.inspection.enabled:
             return None
