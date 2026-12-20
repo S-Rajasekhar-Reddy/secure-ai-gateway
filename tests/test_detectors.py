@@ -48,6 +48,10 @@ def test_checksum_helpers():
     ("call +91 98765 43210", "phone"),
     ("call 09876543210", "phone"),
     ("call 9876543210", "phone"),
+    ("US office (415) 555-0132", "phone"),
+    ("card 4111.1111.1111.1111.", "card_number"),            # dots, and a full stop after it
+    (f"aadhaar {AADHAAR[:4]}  {AADHAAR[4:8]}  {AADHAAR[8:]}", "aadhaar"),
+    ("pan abcpe1234f", "pan"),
     ("US +1 415 555 0132", "phone"),
     ("key AKIAIOSFODNN7EXAMPLE", "aws_access_key"),
     ("token ghp_" + "a1B2" * 9, "github_token"),
@@ -77,6 +81,10 @@ def test_detects(text, expected):
     "version 1.2.3, port 8080, 12345 users",
     "user@localhost",                                # no TLD
     "price 98765 rupees",
+    "pi is 3.14159265358979323846",                  # dotted card pattern must not start inside a number
+    "hosts 192.168.100.200 and 10.0.0.1",
+    "pan AbcPe1234f",                                # mixed case: not a PAN as typed by people
+    "4111.1111.1111.11112",                          # 17 digits with a dot tail
 ])
 def test_ignores(text):
     assert types(text) == []

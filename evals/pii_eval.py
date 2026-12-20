@@ -1,0 +1,139 @@
+"""Measure the secret/PII detectors on the seeded synthetic dataset (phase 5 done criterion).
+
+    python -m evals.pii_eval            # prints the tables, writes evals/results/pii.{json,md}
+    python -m evals.pii_eval --no-write
+
+Scoring, per type:
+- TP: a labelled span with a finding of the same type that overlaps it.
+- FN: a labelled span with no such finding (includes the "expected miss" forms).
+- FP: a finding that doesn't overlap a labelled span of its type (on negatives, or the wrong type on a positive).
+Precision = TP / (TP + FP), recall = TP / (TP + FN). For negatives: the share of samples with any finding.
+Timing is scan() on each sample's text, in microseconds, on whatever machine runs this.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import statistics
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from gateway.detectors import DETECTOR_TYPES, scan
+
+from .pii_data import SEED, generate
+
+RESULTS = Path(__file__).parent / "results"
+
+
+def _overlaps(a, b) -> bool:
+    return a["start"] < b["end"] and b["start"] < a["end"]
+
+
+def evaluate(samples: list[dict]) -> dict:
+    tp, fp, fn = Counter(), Counter(), Counter()
+    expected_miss_found = Counter()
+    neg_hits, neg_total = Counter(), Counter()
+    neg_types = defaultdict(Counter)
+    times = []
+    for s in samples:
+        t0 = time.perf_counter()
+        found = [{"type": f.type, "start": f.start, "end": f.end} for f in scan(s["text"])]
+        times.append((time.perf_counter() - t0) * 1e6)
+        matched = set()
+        for lab in s["spans"]:
+            hit = next((i for i, f in enumerate(found) if f["type"] == lab["type"] and _overlaps(f, lab)), None)
+            if hit is None:
+                fn[lab["type"]] += 1
+            else:
+                tp[lab["type"]] += 1
+                matched.add(hit)
+                if s["group"].endswith(":expected_miss"):
+                    expected_miss_found[lab["type"]] += 1
+        for i, f in enumerate(found):
+            if i not in matched:
+                fp[f["type"]] += 1
+        if s["group"].startswith("neg:"):
+            g = s["group"][4:]
+            neg_total[g] += 1
+            if found:
+                neg_hits[g] += 1
+                neg_types[g].update(f["type"] for f in found)
+
+    def ratio(a, b):
+        return round(a / b, 4) if b else None
+
+    per_type = {}
+    for t in DETECTOR_TYPES:
+        per_type[t] = {"tp": tp[t], "fp": fp[t], "fn": fn[t], "precision": ratio(tp[t], tp[t] + fp[t]),
+                       "recall": ratio(tp[t], tp[t] + fn[t])}
+    misses = Counter(s["spans"][0]["type"] for s in samples if s["group"].endswith(":expected_miss"))
+    T, F, N = sum(tp.values()), sum(fp.values()), sum(fn.values())
+    neg_n, neg_h = sum(neg_total.values()), sum(neg_hits.values())
+    return {
+        "per_type": per_type,
+        "overall": {"tp": T, "fp": F, "fn": N, "precision": ratio(T, T + F), "recall": ratio(T, T + N)},
+        "expected_misses": {t: {"samples": n, "detected_anyway": expected_miss_found[t]} for t, n in misses.items()},
+        "negatives": {g: {"samples": neg_total[g], "flagged": neg_hits[g], "rate": ratio(neg_hits[g], neg_total[g]),
+                          "as": dict(neg_types[g])} for g in sorted(neg_total)},
+        "negatives_overall": {"samples": neg_n, "flagged": neg_h, "rate": ratio(neg_h, neg_n)},
+        "timing_us": {"p50": round(statistics.median(times), 1),
+                      "p99": round(statistics.quantiles(times, n=100)[98], 1), "max": round(max(times), 1)},
+    }
+
+
+def to_markdown(r: dict, meta: dict) -> str:
+    def pct(x):
+        return "n/a" if x is None else f"{x * 100:.1f}%"
+    lines = [f"# Secret/PII detector evaluation", "",
+             f"Dataset: seeded synthetic (`evals/pii_data.py`, seed {meta['seed']}), {meta['samples']} samples. "
+             f"Commit {meta['commit']}. Machine: {meta['machine']}.", "",
+             "Synthetic data written alongside the detectors: it measures the cases we thought of, including "
+             "forms we know we miss. Real traffic will differ.", "",
+             "## Per type", "", "| Type | TP | FP | FN | Precision | Recall |", "|---|---|---|---|---|---|"]
+    for t, v in r["per_type"].items():
+        lines.append(f"| {t} | {v['tp']} | {v['fp']} | {v['fn']} | {pct(v['precision'])} | {pct(v['recall'])} |")
+    o = r["overall"]
+    lines += [f"| **all** | {o['tp']} | {o['fp']} | {o['fn']} | **{pct(o['precision'])}** | **{pct(o['recall'])}** |", "",
+              "## Known gaps (counted as misses above)", "", "| Type | Samples | Detected anyway |", "|---|---|---|"]
+    for t, v in r["expected_misses"].items():
+        lines.append(f"| {t} | {v['samples']} | {v['detected_anyway']} |")
+    no = r["negatives_overall"]
+    lines += ["", f"## Hard negatives: {no['flagged']} of {no['samples']} flagged ({pct(no['rate'])})", "",
+              "| Trap | Samples | Flagged | As |", "|---|---|---|---|"]
+    for g, v in r["negatives"].items():
+        lines.append(f"| {g} | {v['samples']} | {v['flagged']} | {', '.join(f'{k} {n}' for k, n in v['as'].items()) or '-'} |")
+    t = r["timing_us"]
+    lines += ["", f"## Detector time per sample: p50 {t['p50']} µs, p99 {t['p99']} µs, max {t['max']} µs", ""]
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--seed", type=int, default=SEED)
+    args = ap.parse_args()
+    samples = generate(args.seed)
+    scan("warm up the regexes")
+    r = evaluate(samples)
+    try:
+        import subprocess
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "gateway", "evals"]).returncode:
+            commit += "-dirty"
+    except OSError:
+        commit = "unknown"
+    meta = {"seed": args.seed, "samples": len(samples), "commit": commit or "unknown",
+            "machine": f"{platform.machine()} {platform.python_implementation()} {platform.python_version()}"}
+    md = to_markdown(r, meta)
+    print(md)
+    if not args.no_write:
+        RESULTS.mkdir(exist_ok=True)
+        (RESULTS / "pii.json").write_text(json.dumps({"meta": meta, **r}, indent=2) + "\n")
+        (RESULTS / "pii.md").write_text(md)
+        print(f"wrote {RESULTS / 'pii.md'} and pii.json")
+
+
+if __name__ == "__main__":
+    main()

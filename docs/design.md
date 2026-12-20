@@ -1,8 +1,8 @@
 # secure-ai-gateway: design
 
 Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
-image and Helm chart on k3s. Phase 5 in progress: request inspection for secrets and PII built (20 Dec); output scanning, the
-injection scorer and measured rates are next.
+image and Helm chart on k3s. Phase 5 in progress: request inspection for secrets and PII built and measured (20 Dec); output
+scanning and the injection scorer are next.
 
 ## Problem
 
@@ -152,6 +152,20 @@ tenants:
   - name: demo
     inspection: {input: {pii: flag}}   # this tenant may send PII; it is only counted
 ```
+
+**First measurement (20 Dec, `make eval`, 3,200 synthetic samples incl. 1,160 hard negatives):**
+- Baseline, detectors as committed in `615b8b9`: precision 97.9%, recall 92.5%, 3.5% of hard negatives flagged.
+  Every miss was a form labelled in advance as a known gap; every false positive was a 10-digit invoice
+  number, which has the same shape as an Indian mobile number.
+- After closing the cheap gaps (dotted card numbers, `(415) 555-0132`, lower-case PAN, Aadhaar with double
+  spaces) and adding forms deliberately left unhandled (obfuscated emails such as `name at example dot com`,
+  dotted Aadhaar, dotted `+91` numbers): precision 98.0%, recall 96.2%, hard negatives 3.5% (the invoice
+  case only). Secrets: 100% precision and recall on their 1,000 samples.
+- Read these as a regression baseline, not a quality claim: the data was written alongside the detectors,
+  so it covers the cases we thought of. `tests/test_evals.py` fails if quality drops below these numbers
+  or if a "known gap" form starts being detected without being relabelled.
+- The invoice/phone ambiguity can't be solved by patterns; tenants that see many such ids can set
+  `pii: flag` and review the counts. Results: `evals/results/pii.md`.
 
 **Cost and safety of the detectors:** they run on every request, so a pattern that backtracks badly is a
 denial-of-service hole. Each pattern starts matches only at the start of a run (lookbehinds), private-key

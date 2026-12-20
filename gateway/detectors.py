@@ -107,15 +107,19 @@ _DETECTORS: list[tuple[str, str, re.Pattern[str] | None, object]] = [
         _NB + r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}" + _NA), _jwt_ok),
     ("email", PII, re.compile(  # start only at the start of a run, or long runs go quadratic
         r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}" + _NA), None),
-    ("card_number", PII, re.compile(r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])"),
+    # Separators: space, dash or dot. A separator then a digit may not touch the match (so a trailing
+    # full stop still ends a card number, but "1234.5678..." inside a longer number doesn't start one).
+    ("card_number", PII, re.compile(r"(?<!\d)(?<!\d[.-])\d(?:[ .-]?\d){12,18}(?!\d|[.-]\d)"),
      lambda m: (d := _digits(m)) and luhn_ok(d) and _card_brand_ok(d)),
-    ("aadhaar", PII, re.compile(r"(?<![\d-])[2-9]\d{3}([ -]?)\d{4}\1\d{4}(?![\d-])"),
+    ("aadhaar", PII, re.compile(r"(?<![\d-])[2-9]\d{3}( {1,2}|-|)\d{4}\1\d{4}(?![\d-])"),
      lambda m: verhoeff_ok(_digits(m))),
-    ("pan", PII, re.compile(_NB + r"[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]" + _NA), None),
+    ("pan", PII, re.compile(  # all upper or all lower case (people type PANs in lower case)
+        _NB + r"(?:[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]|[a-z]{3}[abcfghljpt][a-z]\d{4}[a-z])" + _NA), None),
     ("phone", PII, re.compile(
         r"(?<![\w+])(?:"
         r"(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}"            # India mobile, with or without +91 / 0
         r"|\+[1-9]\d{0,2}(?:[ -]?\d){6,13}"                # E.164, with optional separators
+        r"|\(\d{3}\)[ -]?\d{3}-\d{4}"                      # North American (415) 555-0132
         r")(?![\d-])"), None),
 ]
 

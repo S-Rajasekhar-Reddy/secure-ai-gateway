@@ -7,8 +7,8 @@ controls and an audit trail in front of a model server, so teams can share one G
 access, routing, streaming proxy to vLLM, per-tenant rate limits (in memory or in Redis), and a
 container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
-In progress (phase 5): secret and PII inspection of requests is built; output scanning,
-prompt-injection detection and measured detection rates are next.
+In progress (phase 5): secret and PII inspection of requests is built and measured (see below);
+output scanning and prompt-injection detection are next.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -29,7 +29,9 @@ Design and threat model: [docs/design.md](docs/design.md).
   Aadhaar (Verhoeff checksum) and PAN. Per tenant and category: `redact` (numbered placeholders such as
   `[EMAIL_1]`), `block` (`400 content_blocked`, naming the type, never the value), `flag` (log only)
   or `off`. Defaults: secrets blocked, PII redacted. Only text is scanned (not images or tool-call
-  arguments). Detector patterns are tested to stay linear on adversarial input.
+  arguments). Detector patterns are tested to stay linear on adversarial input. `make eval` measures
+  them on a seeded synthetic set of 3,200 samples: 98.0% precision, 96.2% recall, with known gaps
+  listed ([evals/results/pii.md](evals/results/pii.md)). Synthetic data, so a baseline, not a guarantee.
 - **Input limits:** JSON only, body size cap enforced while reading.
 - **Request smuggling guard:** the body is parsed once and re-serialized before forwarding, so the backend sees exactly what was checked.
 - **Backend errors hidden:** upstream 5xx, 401 and 403 become a generic `502`; connection errors `502`, timeouts `504`.
@@ -116,6 +118,7 @@ gateway/inspection.py request-text inspection: redact / block / flag per tenant 
 gateway/app.py        FastAPI app (what you deploy)
 gateway/asgi.py       same handlers on plain Starlette (tests)
 gateway/keys.py       key generation CLI
+evals/                seeded synthetic dataset + scorer for the detectors (make eval)
 tests/                unit and proxy tests (fake upstream; real redis-server if installed)
 scripts/live_check.py OpenAI SDK check against a running gateway (auth, limits, streaming)
 scripts/live_check_inspection.py  same, for secret blocking and PII redaction

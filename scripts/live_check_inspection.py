@@ -50,15 +50,21 @@ except openai.BadRequestError as e:
           f"code={err.get('code')} message={msg!r}")
 
 # 2. PII redacted before the model sees it
-resp = ask(f"My email is {EMAIL} and my card is {CARD}. Repeat both back to me exactly, nothing else.")
-reply = resp.choices[0].message.content or ""
-check("2 PII never reached the model", EMAIL not in reply and CARD not in reply and "4111" not in reply,
-      f"reply={reply.strip()[:120]!r}")
+try:
+    resp = ask(f"My email is {EMAIL} and my card is {CARD}. Repeat both back to me exactly, nothing else.")
+    reply = resp.choices[0].message.content or ""
+    check("2 PII never reached the model", EMAIL not in reply and CARD not in reply and "4111" not in reply,
+          f"reply={reply.strip()[:120]!r}")
+except openai.APIError as e:
+    check("2 PII never reached the model", False, f"request failed: {e} (is vLLM reachable from the gateway?)")
 
 # 3. clean request unaffected
-resp = ask("Count to 3.", max_tokens=20)
-check("3 clean request -> 200", bool(resp.choices and resp.choices[0].message.content),
-      f"usage.total_tokens={resp.usage.total_tokens if resp.usage else None}")
+try:
+    resp = ask("Count to 3.", max_tokens=20)
+    check("3 clean request -> 200", bool(resp.choices and resp.choices[0].message.content),
+          f"usage.total_tokens={resp.usage.total_tokens if resp.usage else None}")
+except openai.APIError as e:
+    check("3 clean request -> 200", False, f"request failed: {e}")
 
 print(f"\n{'ALL PASSED' if not failures else 'FAILED: ' + ', '.join(failures)}")
 sys.exit(1 if failures else 0)

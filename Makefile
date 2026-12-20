@@ -1,4 +1,4 @@
-.PHONY: install test run key image image-import chart-lint deploy undeploy status live-check-k3s lockdown-test
+.PHONY: install test eval run key image image-import chart-lint deploy undeploy status live-check-k3s lockdown-test
 
 # Local k3s (same cluster as the P1 vLLM platform)
 export KUBECONFIG ?= /etc/rancher/k3s/k3s.yaml
@@ -45,6 +45,9 @@ undeploy:
 status:
 	helm list -n $(NAMESPACE)
 	kubectl -n $(NAMESPACE) get pods,svc,networkpolicy -l app.kubernetes.io/instance=$(RELEASE)
+
+eval:  ## Measure the secret/PII detectors on the seeded dataset; writes evals/results/pii.{md,json}
+	python -m evals.pii_eval
 
 live-check-k3s:  ## OpenAI SDK check against the deployed gateway (phase 4 done criterion)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/k3s-live-check.sh
