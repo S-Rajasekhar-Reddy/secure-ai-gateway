@@ -33,4 +33,6 @@ def test_injection_eval_on_committed_data():
         pytest.skip("deepset data not downloaded")
     r, train, test = evaluate(0.5)
     assert (len(train), len(test)) == (546, 116)
+    # Floors from the 20 Dec measurement (test recall 28.3%, no false positives on deepset's benign rows).
+    assert r["test"]["recall"] >= 0.28 and r["test"]["fpr"] == 0 and r["train"]["fpr"] == 0
     assert r["benign_set"]["fpr"] <= 0.05

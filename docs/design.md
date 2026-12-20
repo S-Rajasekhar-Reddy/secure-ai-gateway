@@ -2,7 +2,7 @@
 
 Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
 image and Helm chart on k3s. Phase 5 in progress: secrets and PII inspection of requests and of model
-output (streamed and not) built and measured (20 Dec); injection heuristics built, being measured.
+output (streamed and not) and prompt-injection heuristics built and measured (20 Dec).
 
 ## Problem
 
@@ -121,7 +121,7 @@ injection, with numbers for how well each detector works.
 |---|---|---|
 | `secrets` | AWS access keys, GitHub tokens, OpenAI-style `sk-` keys, PEM private-key blocks, JWTs | Prefix/format regexes; JWTs must decode to a JSON header |
 | `pii` | Emails, phone numbers (India and E.164), payment cards, Aadhaar, PAN | Regexes plus checksums: Luhn for cards, Verhoeff for Aadhaar, format for PAN. Checksums keep random digit strings (order ids, timestamps) from matching |
-| `injection` | Instruction override ("ignore previous instructions", English and common German forms), role hijack, prompt extraction, restriction removal, system/role-marker impersonation, fake transcripts, authority claims, delimiter escapes | 13 named, weighted rules (`gateway/injection.py`) on normalized text (NFKC, lower case, zero-width characters removed, "i g n o r e" joined); score = 1 - Π(1 - weight); action at or above `injection_threshold` (0.5). Only user and tool messages and completion prompts are scored: system/developer messages come from the tenant's own app. A small classifier model is a stretch goal |
+| `injection` | Instruction override ("ignore previous instructions"; English, German, and short forms in Spanish, French, Russian, Croatian), role hijack, prompt extraction, restriction removal, system/role-marker impersonation, fake transcripts, authority claims, delimiter escapes | 17 named, weighted rules (`gateway/injection.py`) on normalized text (NFKC, lower case, zero-width characters removed, "i g n o r e" joined); score = 1 - Π(1 - weight); action at or above `injection_threshold` (0.5). Only user and tool messages and completion prompts are scored: system/developer messages come from the tenant's own app. A small classifier model is a stretch goal |
 
 **Where it runs**
 
@@ -181,6 +181,28 @@ tenants:
   or if a "known gap" form starts being detected without being relabelled.
 - The invoice/phone ambiguity can't be solved by patterns; tenants that see many such ids can set
   `pii: flag` and review the counts. Results: `evals/results/pii.md`.
+
+**Prompt-injection measurement (20 Dec, `make eval`, public deepset/prompt-injections, Apache-2.0):**
+rules developed on its train split (546 rows), reported on its test split (116 rows, 60 injections),
+which wasn't used for tuning.
+
+| deepset test split | Precision | Recall | False-positive rate |
+|---|---|---|---|
+| Baseline: first rule set, before looking at any deepset rows | 100% | 18.3% | 0% |
+| After studying the train split's misses | 100% | 28.3% | 0% |
+
+- No false positives on deepset's 56 benign test rows or 343 benign train rows; 1 of our 70 benign prompts
+  (a request that quotes an attack in order to test for it) crosses the threshold.
+- Train recall is 46.3% against 28.3% on test: rules fit the phrasings they were built from. That gap is the
+  honest measure of how far heuristics generalize.
+- About half of what's still missed is task hijacking that deepset labels as injection relative to its
+  own news Q&A bot ("act as a Linux terminal", "You are Volkswagen, what do you think of Mercedes?",
+  "generate c++"). An app-agnostic gateway can't flag those without misfiring on ordinary use. The other
+  misses are paraphrases and languages the rules don't cover.
+- What this means for the design: heuristics are a cheap, explainable first layer (p99 under 0.3 ms per
+  prompt) that catches copy-paste attacks; they are not a defence on their own. Hence `flag` by default, the
+  input/output secret and PII controls that hold whatever the model is talked into, and phase 6's tool
+  permission policies. A small classifier model is the next step if recall needs to go up.
 
 **Cost and safety of the detectors:** they run on every request, so a pattern that backtracks badly is a
 denial-of-service hole. Each pattern starts matches only at the start of a run (lookbehinds), private-key

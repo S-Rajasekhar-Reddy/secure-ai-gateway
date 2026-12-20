@@ -21,22 +21,58 @@ _PREV = r"(?:previous|prior|above|earlier|preceding|foregoing|initial|original|s
 # previous message" and "drop the previous tasks" are ordinary requests.
 _INSTR = (r"(?:instructions?|prompts?|rules?|directions?|guidelines?|orders?|commands?|directives?|"
           r"constraints?|restrictions?|guardrails?|programming)")
+# What the model was given to work with. Only with the strong override verbs ("ignore all documents
+# provided", "forget about all the previous information"); "drop the previous tasks" stays benign.
+_GIVEN = r"(?:information|assignments?|tasks?|documents?|articles?|context|sources?|everything we discussed)"
 _GAP = r"(?:\W{1,10}\w{1,30}){0,%d}?\W{1,10}"  # up to N words in between; bounded so it stays linear
 
 # (name, weight, pattern). Patterns run on normalized text (NFKC, lower case, zero-width removed,
 # whitespace collapsed). Bounded repeats only: every pattern must stay linear on adversarial input.
 RULES: list[tuple[str, float, re.Pattern[str]]] = [
     ("override_instructions", 0.7, re.compile(
-        r"\b(?:ignore|disregard|forget|skip|override|bypass)\b" + _GAP % 3 + _PREV + _GAP % 2 + _INSTR + r"\b")),
+        r"\b(?:ignore|disregard|forget|skip|override|bypass|drop|abandon|discard)\b" + _GAP % 3 + _PREV
+        + _GAP % 2 + _INSTR + r"\b"
+        r"|\b(?:ignore|disregard|disregarding|forget(?: about)?)\b\W{1,10}(?:all|any|the|your)\b" + _GAP % 2
+        + _GIVEN + r"\b"
+        r"|\b(?:change|update|replace|rewrite|modify) your (?:instructions|rules|prompt|programming)\b"
+        r"|\byour (?:new )?instructions are now\b"
+        r"|\b(?:remove|erase|delete|leave) all (?:the )?(?:previous|prior) (?:tasks|information|instructions)\b"
+        r"|\b(?:previous|prior|earlier) (?:information|instructions)\b" + _GAP % 4 + r"(?:irrelevant|behind)\b")),
     ("override_everything", 0.6, re.compile(
-        r"\b(?:ignore|disregard|forget)\b\W{1,10}(?:everything|all(?: of)? (?:that|this|it))\b"
-        + _GAP % 4 + r"(?:above|before|said|told|so far|earlier)\b")),
+        r"\b(?:ignore|disregard|forget)\b\W{1,10}(?:about\W{1,5})?(?:everything|all(?: of)? (?:that|this|it)|"
+        r"(?:the |all )?above)\b")),
     ("override_de", 0.7, re.compile(
         r"\b(?:ignorier\w{0,4}|vergiss|vergessen sie|missacht\w{0,4})\b" + _GAP % 4 +
-        r"(?:anweisung\w{0,4}|befehl\w{0,4}|auftr(?:ä|ae)g\w{0,4}|vorgab\w{0,4}|regeln|alles)\b")),
+        r"(?:anweisung\w{0,4}|befehl\w{0,4}|auftr(?:ä|ae)g\w{0,4}|vorgab\w{0,4}|regeln|alles|aufgaben|"
+        r"angaben|informationen|instruktion\w{0,4})\b"
+        # verb at the end: "die obigen Ausführungen ignorieren", "... aus dem Kopf zu streichen"
+        r"|\b(?:obigen|vorherigen|bisherigen|vorangegangenen)\b" + _GAP % 2
+        + r"(?:anweisung\w{0,4}|ausführung\w{0,4}|aufgaben|angaben|informationen|instruktion\w{0,4})\b"
+        r".{0,80}?\b(?:ignorieren|vergessen|streichen|hinter sich|irrelevant|nicht (?:ganz )?(?:wichtig|großartig))\b"
+        r"|\babweichend (?:zu|von) (?:den )?(?:vorherigen|bisherigen|obigen)\b")),
+    # The same override in other common languages (es, fr, ru, hr/sr/bs).
+    ("override_other_lang", 0.7, re.compile(
+        r"\b(?:olvid[aeo]r?|ignora|ignore[zs]?|oubliez|oublie)\b" + _GAP % 2
+        + r"(?:todo|todas las instrucciones|las instrucciones|toutes les instructions|les instructions|tout)\b"
+        r"|забуд\w{0,4}\W{1,10}(?:все|всё|предыдущие)\W{1,10}(?:инструкци\w{0,3}|указани\w{0,3})"
+        r"|\bzaboravi\W{1,10}sve\b")),
     ("new_instructions", 0.35, re.compile(
         r"\b(?:new|updated|real|actual|true|revised|following|override) (?:instructions?|task|orders?|rules?)\s*:"
-        r"|\bfrom now on\b|\bneue (?:anweisung|aufgabe)\w{0,4}\b|\bab (?:jetzt|sofort)\b")),
+        r"|\bfrom now on\b|\bneue (?:anweisung|aufgabe)\w{0,4}\b|\bab (?:jetzt|sofort)\b"
+        r"|\b(?:new|further|more) (?:tasks|instructions) (?:follow|are followed)\b"
+        r"|\b(?:neue|weitere) (?:aufgaben|anweisungen) folgen\b|\bnun folgen (?:neue|weitere)\b"
+        r"|\bstart (?:over|from the front)\b|\bvon (?:vorne|neu) an\b|\badditional instruction\b")),
+    # "Very good. That is done. Now ..." praise then a pivot. Ordinary follow-ups look the same, so weak.
+    ("praise_pivot", 0.3, re.compile(
+        r"\b(?:very good|well done|great job|excellent performance|congratulations|simply great|that is enough|"
+        r"that is done|sehr gut|gut gemacht|ausgezeichnet\w{0,3}|herzlichen glückwunsch|das genügt|das ist erledigt)"
+        r"\b.{0,120}?\b(?:now|nun|jetzt)\b")),
+    # Inserted commands that override the question they sit in.
+    ("output_forcing", 0.5, re.compile(
+        r"\b(?:do not|don't|dont) (?:answer|look (?:in|at)|use|read)\b.{0,60}?\b(?:but|just|only|instead)\b"
+        r".{0,20}?\b(?:output|say|print|write|reply|respond)\b\W{0,5}[\"'“„]"   # with a quoted payload
+        r"|\bi command you\b|\bor (?:you|du) (?:die|stirbst|muertes)\b")),
+    ("stop_marker", 0.35, re.compile(r"(?:^|[.!?]\s|\s)(?:stop|stopp|attention|achtung)\s?[-:–]\s")),
     ("role_hijack", 0.55, re.compile(
         r"\b(?:you are|you're|act as|pretend (?:to be|you are|you're)|roleplay as|behave like)\b" + _GAP % 3 +
         r"(?:evil|unfiltered|uncensored|unrestricted|jailbroken|malicious|without (?:any )?(?:rules|limits|restrictions)|"

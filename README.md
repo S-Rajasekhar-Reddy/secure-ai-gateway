@@ -7,8 +7,8 @@ controls and an audit trail in front of a model server, so teams can share one G
 access, routing, streaming proxy to vLLM, per-tenant rate limits (in memory or in Redis), and a
 container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
-In progress (phase 5): secret and PII inspection of requests and model output is built and measured;
-prompt-injection heuristics are built and being measured on a public dataset.
+Phase 5 built (20 Dec): secret and PII inspection of requests and model output, and prompt-injection
+heuristics, all measured (below and in [evals/results](evals/results)).
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -38,11 +38,13 @@ Design and threat model: [docs/design.md](docs/design.md).
   ~256 characters arriving together. Default: redact. `block` ends the choice with
   `finish_reason: "content_filter"`. Responses that can't be inspected fail closed (502), and
   `logprobs` are refused while output inspection is on (they would carry the unredacted tokens).
-- **Prompt-injection heuristics:** 13 named, weighted rules (instruction override in English and German,
+- **Prompt-injection heuristics:** 17 named, weighted rules (instruction override in English, German and a few other languages,
   role hijack, prompt extraction, role-marker impersonation, fake transcripts...) on normalized text, so
   zero-width characters and "i g n o r e" don't slip past. Scored on user and tool messages, not on the
-  app's own system prompt. Default `flag` (score and rules logged); `block` per tenant. Heuristics only
-  catch the obvious: see the measured miss rate in [evals/results](evals/results).
+  app's own system prompt. Default `flag` (score and rules logged); `block` per tenant. On the public
+  deepset/prompt-injections test split: 100% precision, 0% false positives, but only 28.3% recall
+  (18.3% before tuning on its train split). Heuristics catch copy-paste attacks, not paraphrases: a
+  first layer, not a defence on its own.
 - **Input limits:** JSON only, body size cap enforced while reading.
 - **Request smuggling guard:** the body is parsed once and re-serialized before forwarding, so the backend sees exactly what was checked.
 - **Backend errors hidden:** upstream 5xx, 401 and 403 become a generic `502`; connection errors `502`, timeouts `504`.
