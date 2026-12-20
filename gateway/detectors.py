@@ -1,0 +1,175 @@
+"""Secret and PII detectors (phase 5). Pure functions over text: no I/O, no request context.
+
+`scan(text)` returns non-overlapping findings; `redact(text, findings)` replaces them with numbered
+placeholders. Matched values must never be logged: callers log `Finding.type` counts only.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import bisect
+import json
+import re
+from dataclasses import dataclass
+
+SECRETS = "secrets"
+PII = "pii"
+
+
+@dataclass(frozen=True)
+class Finding:
+    type: str        # e.g. "email", "aws_access_key"
+    category: str    # SECRETS or PII
+    start: int
+    end: int
+
+
+# ---------------------------------------------------------------- checksums
+
+def luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = ord(ch) - 48
+        if i % 2:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+_VERHOEFF_D = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5], [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+    [3, 4, 0, 1, 2, 8, 9, 5, 6, 7], [4, 0, 1, 2, 3, 9, 5, 6, 7, 8], [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+    [6, 5, 9, 8, 7, 1, 0, 4, 3, 2], [7, 6, 5, 9, 8, 2, 1, 0, 4, 3], [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+    [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+]
+_VERHOEFF_P = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 5, 7, 6, 2, 8, 3, 0, 9, 4], [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+    [8, 9, 1, 6, 0, 4, 3, 5, 2, 7], [9, 4, 5, 3, 1, 2, 6, 8, 7, 0], [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+    [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+]
+
+
+def verhoeff_ok(digits: str) -> bool:
+    c = 0
+    for i, ch in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[i % 8][ord(ch) - 48]]
+    return c == 0
+
+
+def _card_brand_ok(d: str) -> bool:
+    """Known issuer prefixes and lengths; cuts false positives from Luhn-valid digit runs (1 in 10 pass)."""
+    n = len(d)
+    if d[0] == "4":
+        return n in (13, 16, 19)                                    # Visa
+    if 51 <= int(d[:2]) <= 55 or 2221 <= int(d[:4]) <= 2720:
+        return n == 16                                              # Mastercard
+    if d[:2] in ("34", "37"):
+        return n == 15                                              # Amex
+    if d[:4] == "6011" or d[:2] == "65" or 644 <= int(d[:3]) <= 649:
+        return n in (16, 19)                                        # Discover (65 is shared with RuPay)
+    if d[:2] in ("60", "81", "82") or d[:3] == "508":
+        return n == 16                                              # RuPay
+    if 3528 <= int(d[:4]) <= 3589:
+        return n in (16, 19)                                        # JCB
+    return False
+
+
+def _jwt_ok(token: str) -> bool:
+    head = token.split(".", 1)[0]
+    try:
+        obj = json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(obj, dict) and "alg" in obj
+
+
+def _digits(s: str) -> str:
+    return re.sub(r"\D", "", s)
+
+
+# ---------------------------------------------------------------- patterns
+# (type, category, regex, validator or None). Order is priority: when spans overlap, the earlier
+# detector wins, so specific/checksummed types come before loose ones (phone last).
+
+_NB = r"(?<![A-Za-z0-9_])"   # not preceded by a word character
+_NA = r"(?![A-Za-z0-9_])"    # not followed by one
+
+_DETECTORS: list[tuple[str, str, re.Pattern[str] | None, object]] = [
+    ("private_key", SECRETS, None, None),  # spans come from _pem_spans (a lazy .*? regex is quadratic)
+    ("aws_access_key", SECRETS, re.compile(_NB + r"(?:AKIA|ASIA)[A-Z0-9]{16}" + _NA), None),
+    ("github_token", SECRETS, re.compile(
+        _NB + r"(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})" + _NA), None),
+    ("api_key", SECRETS, re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}" + _NA), None),
+    ("jwt", SECRETS, re.compile(
+        _NB + r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}" + _NA), _jwt_ok),
+    ("email", PII, re.compile(  # start only at the start of a run, or long runs go quadratic
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}" + _NA), None),
+    ("card_number", PII, re.compile(r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])"),
+     lambda m: (d := _digits(m)) and luhn_ok(d) and _card_brand_ok(d)),
+    ("aadhaar", PII, re.compile(r"(?<![\d-])[2-9]\d{3}([ -]?)\d{4}\1\d{4}(?![\d-])"),
+     lambda m: verhoeff_ok(_digits(m))),
+    ("pan", PII, re.compile(_NB + r"[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]" + _NA), None),
+    ("phone", PII, re.compile(
+        r"(?<![\w+])(?:"
+        r"(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}"            # India mobile, with or without +91 / 0
+        r"|\+[1-9]\d{0,2}(?:[ -]?\d){6,13}"                # E.164, with optional separators
+        r")(?![\d-])"), None),
+]
+
+_PEM_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+_PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+
+
+def _pem_spans(text: str) -> list[tuple[int, int]]:
+    """BEGIN ... END private-key blocks, paired in one pass over each marker list."""
+    ends = [(m.start(), m.end()) for m in _PEM_END.finditer(text)]
+    starts = [e[0] for e in ends]
+    spans, last_end = [], -1
+    for m in _PEM_BEGIN.finditer(text):
+        if m.start() < last_end:
+            continue
+        i = bisect.bisect_left(starts, m.end())
+        if i == len(ends):
+            break
+        spans.append((m.start(), ends[i][1]))
+        last_end = ends[i][1]
+    return spans
+
+
+DETECTOR_TYPES = tuple(t for t, *_ in _DETECTORS)
+
+
+def scan(text: str) -> list[Finding]:
+    """All non-overlapping secret/PII findings in `text`, sorted by position."""
+    taken: list[Finding] = []          # kept sorted by start, non-overlapping
+    starts: list[int] = []
+    for typ, cat, rx, ok in _DETECTORS:
+        spans = _pem_spans(text) if rx is None else (
+            m.span() for m in rx.finditer(text) if ok is None or ok(m.group(0)))
+        for s, e in spans:
+            i = bisect.bisect_left(starts, s)
+            if (i > 0 and taken[i - 1].end > s) or (i < len(taken) and taken[i].start < e):
+                continue               # overlaps a higher-priority finding
+            taken.insert(i, Finding(typ, cat, s, e))
+            starts.insert(i, s)
+    return taken
+
+
+def redact(text: str, findings: list[Finding], numbering: dict[tuple[str, str], str] | None = None) -> str:
+    """Replace findings with `[TYPE_n]`. The same value gets the same placeholder; pass one `numbering`
+    dict for a whole request so that holds across messages."""
+    numbering = {} if numbering is None else numbering
+    out, pos = [], 0
+    for f in sorted(findings, key=lambda f: f.start):
+        value = text[f.start:f.end]
+        key = (f.type, value)
+        if key not in numbering:
+            n = sum(1 for t, _ in numbering if t == f.type) + 1
+            numbering[key] = f"[{f.type.upper()}_{n}]"
+        out += [text[pos:f.start], numbering[key]]
+        pos = f.end
+    out.append(text[pos:])
+    return "".join(out)

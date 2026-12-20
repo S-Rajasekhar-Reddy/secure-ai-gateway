@@ -1,7 +1,7 @@
 # secure-ai-gateway: design
 
-Status: 28 Nov 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
-image and Helm chart on k3s. Next: phase 5 (PII redaction, prompt-injection detection).
+Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
+image and Helm chart on k3s. Phase 5 (PII redaction, prompt-injection detection) designed below, not built yet.
 
 ## Problem
 
@@ -107,6 +107,65 @@ hashes per tenant, and multi-region.
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 
+## Phase 5 design: content inspection (agreed 20 Dec, not built yet)
+
+Goal: stop secrets and personal data from reaching the model or leaving it, and flag obvious prompt
+injection, with numbers for how well each detector works.
+
+**What is detected (v1)**
+
+| Category | Types | How |
+|---|---|---|
+| `secrets` | AWS access keys, GitHub tokens, OpenAI-style `sk-` keys, PEM private-key blocks, JWTs | Prefix/format regexes; JWTs must decode to a JSON header |
+| `pii` | Emails, phone numbers (India and E.164), payment cards, Aadhaar, PAN | Regexes plus checksums: Luhn for cards, Verhoeff for Aadhaar, format for PAN. Checksums keep random digit strings (order ids, timestamps) from matching |
+| `injection` | Instruction override ("ignore previous instructions"), role/system impersonation, delimiter and fake-transcript tricks | Explainable heuristic score per message; action above a configurable threshold. A small classifier model is a stretch goal |
+
+**Where it runs**
+
+- Input: after the body is parsed and the model authorized (step 7), before tokens are reserved (step 8), so
+  the estimate uses the redacted text. Only text is scanned: string `content` and `text` parts. Image parts
+  and tool-call arguments are not scanned in v1 (known gap).
+- Output, non-streamed: the response body is scanned before it is returned.
+- Output, streamed: the gateway holds back the last `stream_holdback_bytes` (default 256) of generated text so
+  a match split across chunks is still caught; the rest flows on. This adds a little delay to each chunk.
+
+**Actions**, per tenant and per category: `redact` (replace with a numbered placeholder such as `[EMAIL_1]`;
+the same value gets the same placeholder within a request), `block` (input: 400 `content_blocked` naming the
+type, never the value), `flag` (log only). A streamed response can't become a 400 halfway, so `block` on
+streamed output ends the stream with an error event. Placeholders are not mapped back to the original
+values in responses (v1).
+
+Defaults (overridable per tenant):
+
+```yaml
+inspection:
+  enabled: true
+  stream_holdback_bytes: 256
+  injection_threshold: 0.5
+  input:  {secrets: block,  pii: redact, injection: flag}
+  output: {secrets: redact, pii: redact}
+tenants:
+  - name: demo
+    inspection: {input: {pii: flag}}   # this tenant may send PII; it is only counted
+```
+
+**Cost and safety of the detectors:** they run on every request, so a pattern that backtracks badly is a
+denial-of-service hole. Each pattern starts matches only at the start of a run (lookbehinds), private-key
+blocks are paired in one pass instead of a lazy `.*?`, overlap checks use bisect, and tests assert that
+100 KB adversarial inputs scan in under 0.5 s.
+
+**Logging:** matched values are never logged. The access log gets counts per type and direction, the
+injection score and the action taken.
+
+**Measuring it (phase 5 done criterion):** `make eval` runs every detector over labelled data and writes a
+results table.
+- PII and secrets: a seeded synthetic generator in the repo (`eval/`), with hard negatives: digit strings that
+  fail the checksums, timestamps, order ids, look-alike keys with the wrong length.
+- Injection: a public labelled dataset (licence checked before anything is vendored) plus ordinary prompts
+  for the false-positive rate.
+- Reported per type: precision, recall, false-positive rate; plus detector time per request (p50/p99).
+  End-to-end latency against direct-to-vLLM stays in phase 7.
+
 ## Plan
 
 | Phase (starts) | Milestone | Done when |
@@ -120,4 +179,4 @@ hashes per tenant, and multi-region.
 ## Open questions
 
 - Rate limiting when Redis is down: decided fail-closed (503) by default, `rate_limit.on_limiter_error: open` to switch. Alerting comes with the OpenTelemetry work.
-- Where redaction runs for streamed output: buffer a sliding window or redact per chunk.
+- Where redaction runs for streamed output: decided (20 Dec) a holdback window of `stream_holdback_bytes`; see the phase 5 design.

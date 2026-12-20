@@ -1,0 +1,137 @@
+import base64
+import json
+
+import pytest
+
+from gateway.detectors import (PII, SECRETS, Finding, _VERHOEFF_D, _VERHOEFF_P, luhn_ok, redact, scan,
+                               verhoeff_ok)
+
+
+def verhoeff_digit(body: str) -> str:
+    c = 0
+    for i, ch in enumerate(reversed(body)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[(i + 1) % 8][int(ch)]]
+    return str([0, 4, 3, 2, 1, 5, 6, 7, 8, 9][c])  # Verhoeff inverse table
+
+
+def luhn_digit(body: str) -> str:
+    return next(str(d) for d in range(10) if luhn_ok(body + str(d)))
+
+
+AADHAAR = "23456789012"[:11]
+AADHAAR = AADHAAR + verhoeff_digit(AADHAAR)
+RUPAY = "608001234567890"
+RUPAY = RUPAY + luhn_digit(RUPAY)
+JWT = ".".join(base64.urlsafe_b64encode(json.dumps(p).encode()).decode().rstrip("=")
+               for p in ({"alg": "HS256", "typ": "JWT"}, {"sub": "1234567890"})) + ".c2lnbmF0dXJlLWJ5dGVz"
+
+
+def types(text):
+    return [f.type for f in scan(text)]
+
+
+def test_checksum_helpers():
+    assert luhn_ok("4111111111111111") and not luhn_ok("4111111111111112")
+    assert verhoeff_ok(AADHAAR) and not verhoeff_ok(AADHAAR[:-1] + str((int(AADHAAR[-1]) + 1) % 10))
+    assert verhoeff_ok("2363")  # textbook example: 236 + check digit 3
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("mail priya.k+test@example.co.in today", "email"),
+    ("card 4111 1111 1111 1111 exp 12/29", "card_number"),
+    ("mc 5555-5555-5555-4444", "card_number"),
+    ("amex 378282246310005", "card_number"),
+    (f"rupay {RUPAY}", "card_number"),
+    (f"aadhaar {AADHAAR}", "aadhaar"),
+    (f"aadhaar {AADHAAR[:4]} {AADHAAR[4:8]} {AADHAAR[8:]}", "aadhaar"),
+    ("PAN ABCPE1234F", "pan"),
+    ("call +91 98765 43210", "phone"),
+    ("call 09876543210", "phone"),
+    ("call 9876543210", "phone"),
+    ("US +1 415 555 0132", "phone"),
+    ("key AKIAIOSFODNN7EXAMPLE", "aws_access_key"),
+    ("token ghp_" + "a1B2" * 9, "github_token"),
+    ("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwx", "api_key"),
+    ("gateway key sk-gw-demo-local-only-do-not-use-in-shared-clusters", "api_key"),
+    (f"Authorization: Bearer {JWT}", "jwt"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----", "private_key"),
+    ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----", "private_key"),
+])
+def test_detects(text, expected):
+    assert types(text) == [expected]
+
+
+@pytest.mark.parametrize("text", [
+    "order 4111111111111112 shipped",                # fails Luhn
+    "id 1234567812345670",                           # passes Luhn, no card issuer starts with 1
+    f"ref {AADHAAR[:-1]}{(int(AADHAAR[-1]) + 1) % 10}",  # fails Verhoeff
+    "ref 123456789012",                              # Aadhaar never starts with 0 or 1
+    "ts 1734672000 and 1734672000123",               # unix timestamps
+    "build 2026-12-20T06:15:55Z",
+    "PAN ABCDE1234F",                                # 4th letter D isn't a holder type
+    "AKIAIOSFODNN7EXAMPL",                           # one char short
+    "ghp_short",
+    "sk-short",
+    "eyJhbGciOi.eyJzdWIiOi.c2ln",                    # too short to be a JWT
+    "eyJub3RqcyBvbiBhbGc.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl",  # header isn't JSON with "alg"
+    "version 1.2.3, port 8080, 12345 users",
+    "user@localhost",                                # no TLD
+    "price 98765 rupees",
+])
+def test_ignores(text):
+    assert types(text) == []
+
+
+def test_word_boundaries():
+    assert types("xAKIAIOSFODNN7EXAMPLE") == []
+    assert types("41111111111111110") == []          # 17 digits, Luhn fails as a whole
+
+
+def test_overlaps_resolved_by_priority_and_sorted():
+    text = f"key=sk-abcdefghijklmnopqrstu email a@b.io card 4111111111111111 aadhaar {AADHAAR}"
+    fs = scan(text)
+    assert [f.type for f in fs] == ["api_key", "email", "card_number", "aadhaar"]
+    assert [f.category for f in fs] == [SECRETS, PII, PII, PII]
+    assert all(a.end <= b.start for a, b in zip(fs, fs[1:]))
+
+
+def test_redact_numbers_same_value_consistently_across_calls():
+    numbering = {}
+    a = "mail a@b.io and c@d.io, again a@b.io"
+    b = "from c@d.io: card 4111111111111111"
+    ra = redact(a, scan(a), numbering)
+    rb = redact(b, scan(b), numbering)
+    assert ra == "mail [EMAIL_1] and [EMAIL_2], again [EMAIL_1]"
+    assert rb == "from [EMAIL_2]: card [CARD_NUMBER_1]"
+
+
+def test_redact_without_findings_is_identity():
+    assert redact("nothing here", []) == "nothing here"
+    assert redact("x", [Finding("email", PII, 0, 1)]) == "[EMAIL_1]"
+
+
+def test_scan_is_fast_on_large_benign_text():
+    import time
+    text = ("The quick brown fox, version 1.2.3, order 12345, at 2026-12-20. " * 2000)  # ~130 KB
+    t = time.perf_counter()
+    assert scan(text) == []
+    assert time.perf_counter() - t < 1.0
+
+
+_B, _E = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize("text", [
+    "a." * 50_000, "+1" * 50_000, "a-" * 50_000,      # long runs of email local-part characters
+    "sk-" * 33_000,                                   # chained key prefixes
+    _B * 3_000, _B * 3_000 + _E, _E * 3_000 + _B,     # unmatched private-key markers
+    "a@b.io " * 15_000,                               # thousands of real findings (overlap checks)
+    "1 " * 50_000, "x" * 99_999 + "@",
+], ids=["dots", "plus", "dash", "sk-chain", "begins", "begins-end", "ends-first", "many-findings",
+        "spaced-digits", "tail-at"])
+def test_scan_stays_linear_on_adversarial_input(text):
+    """Regression guard: each of these took 1-3 s per 100 KB before the patterns were fixed."""
+    import time
+    t = time.perf_counter()
+    scan(text)
+    assert time.perf_counter() - t < 0.5
