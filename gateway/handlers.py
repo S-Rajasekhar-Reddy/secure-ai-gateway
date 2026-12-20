@@ -8,7 +8,8 @@ Request path for /v1/chat/completions and /v1/completions:
     -> model allowed for tenant? -> max_tokens policy -> content inspection (secrets/PII)
     -> tokens/min (reserve estimate)
     -> route to upstream -> forward a re-serialized body with fresh headers
-    -> stream the response back -> settle tokens from the response's usage
+    -> stream the response back (output inspection: whole body, or a holdback window for streams)
+    -> settle tokens from the response's usage
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from .auth import KeyStore
 from .config import GatewayConfig, Route, Tenant
 from .errors import GatewayError
 from .inspection import inspect_input
+from .output_filter import StreamFilter, inspect_response
 from .ratelimit import Backend, MemoryBackend, RateLimiter, redis_backend_from_config
 
 log = logging.getLogger("gateway.access")
@@ -188,6 +190,12 @@ def _apply_output_policy(body: dict, route: Route) -> int:
     return out * sequences
 
 
+def _wants_logprobs(body: dict) -> bool:
+    # chat: logprobs true / top_logprobs; completions: logprobs as a number (0 still returns tokens)
+    lp = body.get("logprobs")
+    return (lp is not None and lp is not False) or bool(body.get("top_logprobs"))
+
+
 def _request_usage_in_stream(body: dict) -> bool:
     """Ask the upstream for a final usage chunk. Returns True if the client didn't ask for it itself
     (then the gateway removes that chunk before it reaches the client)."""
@@ -213,10 +221,12 @@ def _total_tokens(obj) -> int | None:
 class _UsageTap:
     """Reads `usage` from the response as it passes through, without holding back the stream."""
 
-    def __init__(self, stream: bool, strip_usage_chunk: bool) -> None:
+    def __init__(self, stream: bool, strip_usage_chunk: bool, output_filter: StreamFilter | None = None) -> None:
         self.stream = stream
         self.strip = strip_usage_chunk
+        self.filter = output_filter
         self.total: int | None = None
+        self.uninspectable = False  # a streamed event too large to parse while output inspection is on
         self._buf = bytearray()
         self._passthrough = False
 
@@ -229,11 +239,14 @@ class _UsageTap:
                     self._passthrough = True
             return chunk
         if self._passthrough:
-            return chunk
+            return b"" if self.filter else chunk
         self._buf += chunk
         out = self._drain(final=False)
         if len(self._buf) > _SSE_EVENT_MAX:
-            out += self._buf
+            if self.filter is None:
+                out += self._buf
+            else:
+                self.uninspectable = True  # fail closed: never pass on output that wasn't inspected
             self._buf.clear()
             self._passthrough = True
         return bytes(out)
@@ -247,7 +260,7 @@ class _UsageTap:
             event = bytes(self._buf[:end])
             del self._buf[:end]
             if not self._usage_event(event):
-                out += event
+                out += self.filter.process(event) if self.filter else event
         return out
 
     def _usage_event(self, event: bytes) -> bool:
@@ -268,9 +281,12 @@ class _UsageTap:
     def finish(self) -> bytes:
         if self.stream:
             if self._passthrough:
-                rest = bytes(self._buf)
+                rest = b"" if self.filter else bytes(self._buf)
             else:
-                rest = bytes(self._drain(final=True) + self._buf)
+                out = self._drain(final=True)
+                if self.filter:
+                    out += self.filter.flush_events()  # text still held when the stream ended
+                rest = bytes(out + self._buf)
             self._buf.clear()
             return rest
         if not self._passthrough:
@@ -339,6 +355,10 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         # Content inspection before the token estimate, so the estimate uses the redacted text.
         if (policy := gw.cfg.input_policy_for(tenant)) is not None:
             fields.update(inspect_input(body, policy).log_fields())
+        if gw.cfg.output_policy_for(tenant) is not None and _wants_logprobs(body):
+            # Logprobs list every generated token, so they would carry the text output inspection redacts.
+            raise GatewayError(400, "logprobs_not_supported",
+                               "logprobs can't be returned while output inspection is on for this key.")
         if route.upstream_model:
             body["model"] = route.upstream_model
         stream = body.get("stream") is True
@@ -386,7 +406,12 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
     headers = {k: v for k in _PASS_BACK if (v := upstream.headers.get(k))}
     headers.update(rl_headers)
     headers["x-request-id"] = rid
-    tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage)
+    out_policy = gw.cfg.output_policy_for(tenant) if status == 200 else None
+    if out_policy is not None and not stream:
+        return await _inspected_response(gw, upstream, tenant, reserved, out_policy, rid, fields, headers, t0)
+    out_filter = (StreamFilter(out_policy, gw.cfg.inspection.stream_holdback_chars)
+                  if out_policy is not None and stream else None)
+    tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage, output_filter=out_filter)
 
     async def relay() -> AsyncIterator[bytes]:
         sent = 0
@@ -406,12 +431,60 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
             # else keep the estimate (e.g. the client disconnected before the usage chunk).
             actual = 0 if status >= 400 else (tap.total if tap.total is not None else reserved)
             await _settle(gw, tenant.name, reserved, actual)
+            if out_filter is not None:
+                fields.update(out_filter.report.log_fields())
+            if tap.uninspectable:
+                fields["error"] = "output_uninspectable"
             fields.update(tokens_charged=actual, bytes_out=sent,
                           latency_ms=round((time.perf_counter() - t0) * 1000, 1))
             _access_log(**fields)
 
     return StreamingResponse(relay(), status_code=status, headers=headers,
                              background=BackgroundTask(upstream.aclose))
+
+
+async def _inspected_response(gw: Gateway, upstream: httpx.Response, tenant: Tenant, reserved: int,
+                              policy, rid: str, fields: dict, headers: dict, t0: float) -> Response:
+    """Non-streamed 200 with output inspection: read the whole body, scan it, then send it. Fails closed
+    (502) if the body is too large to hold or isn't JSON, because it couldn't be inspected."""
+    buf, problem = bytearray(), None
+    try:
+        async for chunk in upstream.aiter_bytes():
+            buf += chunk
+            if len(buf) > _USAGE_BUFFER_MAX:
+                problem = "too_large"
+                break
+    except httpx.HTTPError as e:
+        problem = f"upstream_stream_{type(e).__name__}"
+    finally:
+        await upstream.aclose()
+    body = None
+    if problem is None:
+        try:
+            body = json.loads(buf)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            problem = "not_json"
+        if body is not None and not isinstance(body, dict):
+            problem, body = "not_json", None
+    if body is None:
+        await _settle(gw, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
+        fields.update(status=502, error="output_uninspectable", detail=problem, tokens_charged=reserved,
+                      latency_ms=round((time.perf_counter() - t0) * 1000, 1))
+        _access_log(**fields)
+        e = GatewayError(502, "output_uninspectable", "The model response could not be inspected.",
+                         headers={k: v for k, v in headers.items() if k.startswith("x-ratelimit")})
+        return e.response(rid)
+    total = _total_tokens(body)
+    actual = total if total is not None else reserved
+    await _settle(gw, tenant.name, reserved, actual)
+    report = inspect_response(body, policy)
+    payload = json.dumps(body).encode()
+    fields.update(report.log_fields())
+    fields.update(tokens_charged=actual, bytes_out=len(payload),
+                  latency_ms=round((time.perf_counter() - t0) * 1000, 1))
+    _access_log(**fields)
+    headers["content-type"] = "application/json"
+    return Response(payload, status_code=200, headers=headers)
 
 
 ROUTES = [

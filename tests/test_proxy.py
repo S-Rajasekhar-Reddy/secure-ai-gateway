@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from .conftest import KEY_A, KEY_B
+from .conftest import KEY_A, KEY_B, make_cfg
 
 CHAT = "/v1/chat/completions"
 
@@ -57,7 +57,9 @@ def test_upstream_model_alias(client, upstream):
     assert json.loads(upstream.last.content)["model"] == "Qwen/Qwen3-1.7B"
 
 
-def test_streaming_passthrough(client):
+def test_streaming_passthrough(make_client):
+    # Output inspection off: chunks pass through as the upstream sent them (inspection: test_output_filter).
+    client = make_client(make_cfg(inspection={"output": {"secrets": "off", "pii": "off"}}))
     with client.stream("POST", CHAT, headers=auth(), json=chat(stream=True)) as r:
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/event-stream")

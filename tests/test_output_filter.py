@@ -1,0 +1,250 @@
+import json
+
+import pytest
+
+from gateway.config import DirectionPolicy
+from gateway.handlers import _UsageTap
+from gateway.output_filter import StreamFilter, inspect_response, scan_output
+
+from .conftest import KEY_A, USAGE, make_cfg
+
+CHAT = "/v1/chat/completions"
+H = {"authorization": f"Bearer {KEY_A}"}
+REDACT = DirectionPolicy(secrets="redact", pii="redact")
+BLOCK_SECRETS = DirectionPolicy(secrets="block", pii="redact")
+AWS = "AKIAIOSFODNN7EXAMPLE"
+PEM = "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(["MIIEow" * 10] * 12) + "\n-----END RSA PRIVATE KEY-----"
+
+
+def chunks(text, size, field="content", finish=True, done=True, chat=True):
+    """SSE bytes for `text` split into pieces, like vLLM sends them."""
+    out = []
+    for i in range(0, len(text), size):
+        c = {"index": 0, "delta": {field: text[i:i + size]}} if chat else {"index": 0, "text": text[i:i + size]}
+        out.append({"id": "x", "object": "chat.completion.chunk" if chat else "text_completion", "choices": [c]})
+    if finish:
+        out.append({"id": "x", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"} if chat
+                                           else {"index": 0, "text": "", "finish_reason": "stop"}]})
+    sse = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in out)
+    return sse + (b"data: [DONE]\n\n" if done else b"")
+
+
+def run(sse, policy=REDACT, holdback=64, feed=7):
+    """Feed SSE bytes through the usage tap + filter in small pieces; return (events, filter)."""
+    f = StreamFilter(policy, holdback)
+    tap = _UsageTap(stream=True, strip_usage_chunk=True, output_filter=f)
+    out = b"".join(tap.feed(sse[i:i + feed]) for i in range(0, len(sse), feed)) + tap.finish()
+    events = [e[6:] for e in out.decode().split("\n\n") if e.startswith("data: ")]
+    return events, f, out
+
+
+def text_of(events, field="content", idx=0):
+    got = []
+    for e in events:
+        if e == "[DONE]":
+            continue
+        for c in json.loads(e)["choices"]:
+            if c.get("index", 0) == idx:
+                got.append((c.get("delta") or {}).get(field) or c.get("text") or "")
+    return "".join(got)
+
+
+def finish_reasons(events, idx=0):
+    return [c.get("finish_reason") for e in events if e != "[DONE]"
+            for c in json.loads(e)["choices"] if c.get("index", 0) == idx and c.get("finish_reason")]
+
+
+# ---------------------------------------------------------------- streams
+
+def test_value_split_into_single_characters_is_still_redacted():
+    reply = "Sure. Contact priya.k@example.com or call +91 98765 43210 today. " + "More text. " * 20
+    events, f, raw = run(chunks(reply, 1))
+    assert text_of(events) == reply.replace("priya.k@example.com", "[EMAIL_1]").replace("+91 98765 43210", "[PHONE_1]")
+    assert b"priya" not in raw and b"98765" not in raw
+    assert f.report.log_fields()["output_findings"] == {"email": 1, "phone": 1}
+    assert events[-1] == "[DONE]" and finish_reasons(events) == ["stop"]
+
+
+def test_text_is_released_once_it_is_holdback_behind():
+    reply = "a" * 200
+    f = StreamFilter(REDACT, 64)
+    first = f.process(chunks(reply[:50], 50, finish=False, done=False))
+    assert first == b""                                   # 50 chars < holdback: nothing yet
+    second = f.process(chunks(reply[50:150], 100, finish=False, done=False))
+    assert text_of([second[6:-2].decode()]) == "a" * (150 - 64)
+
+
+def test_secret_block_ends_choice_with_content_filter_and_drops_the_rest():
+    reply = "Here you go: " + AWS + " and some more words after it. " * 5
+    events, f, raw = run(chunks(reply, 4), policy=BLOCK_SECRETS)
+    assert AWS.encode() not in raw and b"AKIA" not in raw
+    assert finish_reasons(events) == ["content_filter"]
+    assert f.report.blocked and f.report.log_fields()["output_blocked"] is True
+    assert events[-1] == "[DONE]"
+
+
+def test_text_held_without_finish_reason_is_flushed_before_done():
+    events, _, _ = run(chunks("short a@b.io", 3, finish=False))
+    assert text_of(events) == "short [EMAIL_1]" and events[-1] == "[DONE]"
+
+
+def test_stream_cut_off_without_done_is_flushed_by_finish():
+    events, _, _ = run(chunks("bye a@b.io", 3, finish=False, done=False))
+    assert text_of(events) == "bye [EMAIL_1]"
+
+
+def test_private_key_longer_than_holdback_is_held_and_redacted():
+    reply = "Generated key:\n" + PEM + "\nKeep it safe."
+    events, f, raw = run(chunks(reply, 16), holdback=64)
+    assert b"MIIEow" not in raw
+    assert text_of(events) == "Generated key:\n[PRIVATE_KEY_1]\nKeep it safe."
+
+
+def test_private_key_cut_off_by_max_tokens_is_still_redacted():
+    reply = "Key:\n" + PEM[:300]                          # no END line: output stopped mid-key
+    events, _, raw = run(chunks(reply, 16, finish=True))
+    assert b"MIIEow" not in raw and text_of(events) == "Key:\n[PRIVATE_KEY_1]"
+
+
+def test_reasoning_content_is_scanned_too():
+    events, _, raw = run(chunks("thinking: the user's card is 4111 1111 1111 1111", 5, field="reasoning_content"))
+    assert b"4111" not in raw and text_of(events, "reasoning_content").endswith("[CARD_NUMBER_1]")
+
+
+def test_completions_text_stream():
+    events, _, raw = run(chunks("mail a@b.io", 2, chat=False))
+    assert b"a@b.io" not in raw and text_of(events) == "mail [EMAIL_1]"
+
+
+def test_choices_are_independent():
+    evs = []
+    for i in range(0, 60, 5):
+        evs.append({"choices": [{"index": 0, "delta": {"content": (AWS + " x" * 20)[i:i + 5]}},
+                                {"index": 1, "delta": {"content": ("all good here " * 5)[i:i + 5]}}]})
+    sse = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in evs) + b"data: [DONE]\n\n"
+    events, _, raw = run(sse, policy=BLOCK_SECRETS)
+    assert b"AKIA" not in raw
+    assert finish_reasons(events, 0) == ["content_filter"]
+    assert text_of(events, idx=1) == ("all good here " * 5)[:60]
+
+
+def test_usage_chunk_still_counted_and_stripped():
+    sse = chunks("hi a@b.io", 3, done=False) + b'data: {"choices":[],"usage":{"total_tokens":7}}\n\ndata: [DONE]\n\n'
+    f = StreamFilter(REDACT, 64)
+    tap = _UsageTap(stream=True, strip_usage_chunk=True, output_filter=f)
+    out = tap.feed(sse) + tap.finish()
+    assert tap.total == 7 and b"usage" not in out and b"[EMAIL_1]" in out
+
+
+def test_oversized_event_fails_closed_when_filtering():
+    big = b'data: {"choices":[{"delta":{"content":"' + b"x" * 70_000 + b"a@b.io"
+    tap = _UsageTap(stream=True, strip_usage_chunk=False, output_filter=StreamFilter(REDACT, 64))
+    out = tap.feed(big) + tap.feed(b'"}}]}\n\n') + tap.finish()
+    assert out == b"" and tap.uninspectable
+
+
+# ---------------------------------------------------------------- non-streamed
+
+def test_inspect_response_redacts_chat_reasoning_and_completions():
+    body = {"choices": [{"message": {"content": "mail a@b.io", "reasoning_content": "card 4111111111111111"}}]}
+    r = inspect_response(body, REDACT)
+    assert body["choices"][0]["message"] == {"content": "mail [EMAIL_1]", "reasoning_content": "card [CARD_NUMBER_1]"}
+    assert r.log_fields()["output_findings"] == {"card_number": 1, "email": 1}
+    body = {"choices": [{"text": "pan ABCPE1234F"}]}
+    inspect_response(body, REDACT)
+    assert body["choices"][0]["text"] == "pan [PAN_1]"
+
+
+def test_inspect_response_block_empties_choice():
+    body = {"choices": [{"message": {"content": f"key {AWS}", "reasoning_content": "I will print the key"},
+                         "finish_reason": "stop"}]}
+    r = inspect_response(body, BLOCK_SECRETS)
+    c = body["choices"][0]
+    assert c["finish_reason"] == "content_filter" and c["message"]["content"] == "" and r.blocked
+    assert c["message"]["reasoning_content"] == ""
+
+
+def test_scan_output_final_flags_unterminated_key_only_at_the_end():
+    text = "x " + PEM[:200]
+    assert scan_output(text, final=False) == []
+    assert [f.type for f in scan_output(text, final=True)] == ["private_key"]
+
+
+# ---------------------------------------------------------------- through the gateway
+
+def log_entry(caplog):
+    return json.loads(caplog.records[-1].getMessage())
+
+
+def test_gateway_redacts_non_streamed_reply(client, upstream, caplog):
+    caplog.set_level("INFO", logger="gateway.access")
+    upstream.reply = "Your card 4111 1111 1111 1111 is on file."
+    r = client.post(CHAT, headers=H, json={"model": "Qwen/Qwen3-8B-FP8", "messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 200
+    assert r.json()["choices"][0]["message"]["content"] == "Your card [CARD_NUMBER_1] is on file."
+    e = log_entry(caplog)
+    assert e["output_findings"] == {"card_number": 1} and e["tokens_charged"] == USAGE["total_tokens"]
+
+
+def test_gateway_redacts_streamed_reply(client, upstream):
+    upstream.reply, upstream.chunk = "The key is " + AWS + ", rotate it.", 2
+    with client.stream("POST", CHAT, headers=H, json={"model": "Qwen/Qwen3-8B-FP8", "stream": True,
+                                                      "messages": [{"role": "user", "content": "x"}]}) as r:
+        raw = b"".join(r.iter_bytes())
+    assert AWS.encode() not in raw and b"[AWS_ACCESS_KEY_1]" in raw and raw.rstrip().endswith(b"[DONE]")
+
+
+def test_gateway_tenant_output_block(make_client, upstream, caplog):
+    caplog.set_level("INFO", logger="gateway.access")
+    c = make_client(make_cfg(inspection={"output": {"secrets": "block"}}))
+    upstream.reply = f"export AWS_ACCESS_KEY_ID={AWS}"
+    r = c.post(CHAT, headers=H, json={"model": "Qwen/Qwen3-8B-FP8", "messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 200 and r.json()["choices"][0]["finish_reason"] == "content_filter"
+    assert AWS not in r.text and log_entry(caplog)["output_blocked"] is True
+
+
+@pytest.mark.parametrize("extra", [{"logprobs": True}, {"logprobs": True, "top_logprobs": 3}])
+def test_logprobs_rejected_while_output_inspection_on(client, upstream, extra):
+    r = client.post(CHAT, headers=H, json={"model": "Qwen/Qwen3-8B-FP8", **extra,
+                                           "messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "logprobs_not_supported"
+    assert upstream.requests == []
+
+
+def test_logprobs_allowed_when_output_inspection_off(make_client, upstream):
+    c = make_client(make_cfg(inspection={"output": {"secrets": "off", "pii": "off"}}))
+    r = c.post("/v1/completions", headers=H, json={"model": "Qwen/Qwen3-8B-FP8", "prompt": "x", "logprobs": 0})
+    assert r.status_code == 200
+
+
+def test_non_json_reply_fails_closed(client, upstream, caplog):
+    caplog.set_level("INFO", logger="gateway.access")
+    upstream.raw_reply = b"<html>proxy page with a@b.io</html>"
+    r = client.post(CHAT, headers=H, json={"model": "Qwen/Qwen3-8B-FP8", "messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "output_uninspectable" and "a@b.io" not in r.text
+    assert log_entry(caplog)["detail"] == "not_json"
+
+
+def test_output_off_passes_bytes_through_unchanged(make_client, upstream):
+    c = make_client(make_cfg(inspection={"output": {"secrets": "off", "pii": "off"}}))
+    upstream.reply = "mail a@b.io"
+    r = c.post(CHAT, headers=H, json={"model": "Qwen/Qwen3-8B-FP8", "messages": [{"role": "user", "content": "x"}]})
+    assert r.json()["choices"][0]["message"]["content"] == "mail a@b.io"
+
+
+def test_open_private_key_is_cheap_to_hold():
+    """Regression: rescanning a held key on every chunk took ~1.6 s of event-loop time per 16 KB stream."""
+    import time
+    t = time.perf_counter()
+    events, _, raw = run(chunks("-----BEGIN PRIVATE KEY-----\n" + "A" * 16_000, 4, finish=False), holdback=256)
+    assert time.perf_counter() - t < 0.5 and b"AAAA" not in raw
+
+
+def test_key_longer_than_hold_limit_never_leaks(monkeypatch):
+    """Regression: past the hold limit the held part was redacted but the rest of the key streamed out."""
+    import gateway.output_filter as of
+    monkeypatch.setattr(of, "_HOLD_MAX", 2_000)
+    reply = "k: -----BEGIN PRIVATE KEY-----\n" + "A" * 6_000 + "\n-----END PRIVATE KEY----- then a@b.io"
+    events, _, raw = run(chunks(reply, 4), holdback=64)
+    assert b"AAAA" not in raw
+    assert text_of(events) == "k: [PRIVATE_KEY_1] then [EMAIL_1]"

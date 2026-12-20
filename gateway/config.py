@@ -77,15 +77,22 @@ class DirectionPolicy(_Strict):
 # Built-in defaults (docs/design.md, phase 5): a secret in a prompt is almost always a mistake, so block
 # it; personal data is replaced with placeholders so the request still works.
 DEFAULT_INPUT_POLICY = DirectionPolicy(secrets="block", pii="redact")
+# Output: the request was fine and tokens were spent, so the default keeps the response and redacts.
+DEFAULT_OUTPUT_POLICY = DirectionPolicy(secrets="redact", pii="redact")
 
 
 class InspectionSettings(_Strict):
     enabled: bool = True
     input: DirectionPolicy = DirectionPolicy()
+    output: DirectionPolicy = DirectionPolicy()
+    # Streams: text is released once it is this many characters behind the newest text (and never in the
+    # middle of a finding). Larger catches longer values split across chunks; smaller delays text less.
+    stream_holdback_chars: int = Field(default=256, ge=32, le=4096)
 
 
 class TenantInspection(_Strict):
     input: DirectionPolicy = DirectionPolicy()
+    output: DirectionPolicy = DirectionPolicy()
 
 
 class Tenant(_Strict):
@@ -140,6 +147,14 @@ class GatewayConfig(_Strict):
             return None
         pol = self.inspection.input.over(DEFAULT_INPUT_POLICY)
         return tenant.inspection.input.over(pol) if tenant.inspection else pol
+
+    def output_policy_for(self, tenant: Tenant) -> DirectionPolicy | None:
+        """Effective model-output policy; None if inspection is disabled or every category is off."""
+        if not self.inspection.enabled:
+            return None
+        pol = self.inspection.output.over(DEFAULT_OUTPUT_POLICY)
+        pol = tenant.inspection.output.over(pol) if tenant.inspection else pol
+        return None if pol.action("secrets") == pol.action("pii") == "off" else pol
 
     @model_validator(mode="after")
     def _cross_refs(self) -> "GatewayConfig":

@@ -7,8 +7,8 @@ controls and an audit trail in front of a model server, so teams can share one G
 access, routing, streaming proxy to vLLM, per-tenant rate limits (in memory or in Redis), and a
 container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
-In progress (phase 5): secret and PII inspection of requests is built and measured (see below);
-output scanning and prompt-injection detection are next.
+In progress (phase 5): secret and PII inspection of requests and model output is built and measured
+(see below); prompt-injection detection is next.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -30,8 +30,14 @@ Design and threat model: [docs/design.md](docs/design.md).
   `[EMAIL_1]`), `block` (`400 content_blocked`, naming the type, never the value), `flag` (log only)
   or `off`. Defaults: secrets blocked, PII redacted. Only text is scanned (not images or tool-call
   arguments). Detector patterns are tested to stay linear on adversarial input. `make eval` measures
-  them on a seeded synthetic set of 3,200 samples: 98.0% precision, 96.2% recall, with known gaps
+  them on a seeded synthetic set of 3,160 samples: 98.0% precision, 96.2% recall, with known gaps
   listed ([evals/results/pii.md](evals/results/pii.md)). Synthetic data, so a baseline, not a guarantee.
+- **Output inspection:** model output is scanned with the same detectors, including Qwen3's thinking text
+  (`reasoning_content`). Non-streamed responses are scanned whole; streams through a holdback window
+  (256 characters by default) so values split across chunks are still caught, at the cost of the first
+  ~256 characters arriving together. Default: redact. `block` ends the choice with
+  `finish_reason: "content_filter"`. Responses that can't be inspected fail closed (502), and
+  `logprobs` are refused while output inspection is on (they would carry the unredacted tokens).
 - **Input limits:** JSON only, body size cap enforced while reading.
 - **Request smuggling guard:** the body is parsed once and re-serialized before forwarding, so the backend sees exactly what was checked.
 - **Backend errors hidden:** upstream 5xx, 401 and 403 become a generic `502`; connection errors `502`, timeouts `504`.
@@ -115,13 +121,14 @@ gateway/handlers.py   request handling, streaming proxy, token settling
 gateway/ratelimit.py  per-tenant token buckets (requests/min, tokens/min)
 gateway/detectors.py  secret and PII detectors (regexes + checksums), redaction
 gateway/inspection.py request-text inspection: redact / block / flag per tenant policy
+gateway/output_filter.py  model-output inspection: whole responses and streams (holdback window)
 gateway/app.py        FastAPI app (what you deploy)
 gateway/asgi.py       same handlers on plain Starlette (tests)
 gateway/keys.py       key generation CLI
 evals/                seeded synthetic dataset + scorer for the detectors (make eval)
 tests/                unit and proxy tests (fake upstream; real redis-server if installed)
 scripts/live_check.py OpenAI SDK check against a running gateway (auth, limits, streaming)
-scripts/live_check_inspection.py  same, for secret blocking and PII redaction
+scripts/live_check_inspection.py  same, for input and output inspection
 charts/               Helm chart (k3s); Dockerfile builds the image
 docs/design.md        design, threat model, decisions, plan
 ```

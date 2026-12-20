@@ -163,7 +163,7 @@ def test_stream_usage_requested_settled_and_hidden(make_client, upstream, backen
     text = _stream(c, max_tokens=1500)
     assert json.loads(upstream.last.content)["stream_options"] == {"include_usage": True}
     assert '"usage"' not in text  # the client didn't ask for it, so the injected chunk is removed
-    assert '"Hel"' in text and text.rstrip().endswith("data: [DONE]")
+    assert "Hel" in text and text.rstrip().endswith("data: [DONE]")  # held back and re-chunked by inspection
     assert backend.level("team-a:tokens", 2000) == pytest.approx(2000 - USAGE["total_tokens"])
 
 

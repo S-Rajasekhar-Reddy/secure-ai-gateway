@@ -1,8 +1,8 @@
 # secure-ai-gateway: design
 
 Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
-image and Helm chart on k3s. Phase 5 in progress: request inspection for secrets and PII built and measured (20 Dec); output
-scanning and the injection scorer are next.
+image and Helm chart on k3s. Phase 5 in progress: secrets and PII inspection of requests and of model
+output (streamed and not) built and measured (20 Dec); the injection scorer is next.
 
 ## Problem
 
@@ -78,7 +78,7 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Tampering | Prompt injection in user input or retrieved content | Injection detection on input (flag/block) | Phase 5 |
 | Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | ids phase 4; audit Phase 6 |
 | Information disclosure | Model enumeration across tenants | Same 404 for unknown and not-allowed models; `/v1/models` lists only the tenant's | v0.1 |
-| Information disclosure | Secrets or PII in prompts and logs | Logs exclude prompts and keys; PII redaction on input/output | v0.1 logs; redaction Phase 5 |
+| Information disclosure | Secrets or PII in prompts, model output and logs | Logs exclude prompts, keys and matched values; secret/PII redaction or blocking on input and output (incl. streams and thinking text); logprobs refused while output inspection is on | v0.1 logs; inspection phase 5 |
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
@@ -110,7 +110,7 @@ hashes per tenant, and multi-region.
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 
-## Phase 5 design: content inspection (agreed 20 Dec; request side built 20 Dec)
+## Phase 5 design: content inspection (agreed 20 Dec; secrets/PII on input and output built 20 Dec)
 
 Goal: stop secrets and personal data from reaching the model or leaving it, and flag obvious prompt
 injection, with numbers for how well each detector works.
@@ -128,32 +128,45 @@ injection, with numbers for how well each detector works.
 - Input: after the body is parsed and the model authorized (step 7), before tokens are reserved (step 8), so
   the estimate uses the redacted text. Only text is scanned: string `content` and `text` parts. Image parts
   and tool-call arguments are not scanned in v1 (known gap).
-- Output, non-streamed: the response body is scanned before it is returned.
-- Output, streamed: the gateway holds back the last `stream_holdback_bytes` (default 256) of generated text so
-  a match split across chunks is still caught; the rest flows on. This adds a little delay to each chunk.
+- Output, non-streamed: the whole body is read (up to 1 MiB), scanned and re-serialized before it is returned.
+  A body that is too large or isn't JSON can't be inspected, so the gateway fails closed: 502
+  `output_uninspectable`, tokens charged at the estimate.
+- Output, streamed: per choice and per text field, text is released only once it is `stream_holdback_chars`
+  (default 256) characters behind the newest text, and never in the middle of a finding, so a value split
+  across chunks is still caught. Once a private-key `BEGIN` appears, text is held until its `END` (up to
+  64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). A key cut off
+  by `max_tokens` (no `END`) is still redacted. An SSE event too large to parse is dropped, not passed on.
+  Cost: the first ~256 characters of every streamed answer arrive together instead of token by token;
+  short answers arrive at the end. Measured in phase 7.
+- Output fields scanned: chat `content`, `reasoning_content` / `reasoning` (Qwen3 and other thinking
+  models put their reasoning there), completion `text`. Tool-call arguments: not yet (known gap).
+- `logprobs` / `top_logprobs` are refused (400 `logprobs_not_supported`) while output inspection is on for
+  the key: they list every generated token, which would carry the text that inspection redacts.
 
 **Actions**, per tenant and per category: `redact` (replace with a numbered placeholder such as `[EMAIL_1]`;
 the same value gets the same placeholder within a request), `block` (input: 400 `content_blocked` naming the
-type, never the value), `flag` (log only). A streamed response can't become a 400 halfway, so `block` on
-streamed output ends the stream with an error event. Placeholders are not mapped back to the original
-values in responses (v1).
+type, never the value), `flag` (log only), `off`. On output, `block` uses the OpenAI convention instead of an
+error: the choice's text is emptied (streams: stops) and it ends with `finish_reason: "content_filter"`,
+which SDKs already understand and which works the same for streamed and non-streamed responses (decided
+20 Dec, replacing the planned error event). Placeholders are not mapped back to the original values (v1).
 
-Defaults (overridable per tenant). Built so far: `enabled` and `input.secrets` / `input.pii`, plus `off`
-to ignore a category. The rest of this sketch is planned and the config rejects it until it exists:
+Defaults (overridable per tenant). Output defaults to `redact` for secrets too: the request was fine and
+the tokens are spent, so the answer is kept with the secret removed. The injection settings are planned and
+the config rejects them until they exist:
 
 ```yaml
 inspection:
   enabled: true
-  stream_holdback_bytes: 256     # planned (output scanning)
+  stream_holdback_chars: 256
   injection_threshold: 0.5       # planned (injection scorer)
   input:  {secrets: block,  pii: redact, injection: flag}   # injection: planned
-  output: {secrets: redact, pii: redact}                    # planned
+  output: {secrets: redact, pii: redact}
 tenants:
   - name: demo
     inspection: {input: {pii: flag}}   # this tenant may send PII; it is only counted
 ```
 
-**First measurement (20 Dec, `make eval`, 3,200 synthetic samples incl. 1,160 hard negatives):**
+**First measurement (20 Dec, `make eval`, 3,160 synthetic samples incl. 1,160 hard negatives):**
 - Baseline, detectors as committed in `615b8b9`: precision 97.9%, recall 92.5%, 3.5% of hard negatives flagged.
   Every miss was a form labelled in advance as a known gap; every false positive was a 10-digit invoice
   number, which has the same shape as an Indian mobile number.
@@ -197,4 +210,4 @@ results table.
 ## Open questions
 
 - Rate limiting when Redis is down: decided fail-closed (503) by default, `rate_limit.on_limiter_error: open` to switch. Alerting comes with the OpenTelemetry work.
-- Where redaction runs for streamed output: decided (20 Dec) a holdback window of `stream_holdback_bytes`; see the phase 5 design.
+- Where redaction runs for streamed output: decided (20 Dec) a holdback window of `stream_holdback_chars`, built the same day; see the phase 5 design.

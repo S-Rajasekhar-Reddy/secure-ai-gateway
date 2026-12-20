@@ -5,15 +5,20 @@ few requests to spare, e.g. the local `demo` tenant (60/min), not `livecheck`:
 
     GATEWAY_KEY=sk-gw-demo-local-only-do-not-use-in-shared-clusters python scripts/live_check_inspection.py
 
-Checks:
+Checks (default policy: input secrets block / pii redact; output secrets and pii redact):
   1. a request containing an AWS access key: 400 content_blocked, naming the type but not the value
   2. a request with an email and a card number, asking the model to repeat them: the reply can't contain
      the originals, because the model only ever received placeholders
   3. a clean request: 200, unchanged behaviour
-Compare the gateway's log lines: input_findings / input_actions for 1 and 2, nothing for 3.
+  4. the model is asked to BUILD an email address from parts (none in the prompt): the reply must show
+     a placeholder, not the address (output redaction). Inconclusive if the model doesn't write one.
+  5. the same, streamed: redacted across chunks; prints time to first text (the holdback delays it)
+  6. logprobs requested: 400 logprobs_not_supported (logprobs would carry the unredacted tokens)
+Compare the gateway's log lines: input_* fields for 1 and 2, output_findings for 4 and 5.
 """
 import os
 import sys
+import time
 
 import openai
 from openai import OpenAI
@@ -65,6 +70,49 @@ try:
           f"usage.total_tokens={resp.usage.total_tokens if resp.usage else None}")
 except openai.APIError as e:
     check("3 clean request -> 200", False, f"request failed: {e}")
+
+BUILT = "ravi.test@example.org"
+BUILD = ("Join the user name 'ravi.test' and the domain 'example.org' with an at sign to make an email "
+         "address. Reply with only the address.")
+
+
+def output_check(name, reply):
+    if "[EMAIL_" in reply and BUILT not in reply:
+        check(name, True, f"reply={reply.strip()[:80]!r}")
+    elif BUILT in reply:
+        check(name, False, f"address reached the client: {reply.strip()[:80]!r}")
+    else:
+        print(f"[INCONCLUSIVE] {name}: the model didn't write an address: {reply.strip()[:80]!r}")
+
+
+# 4. output redaction, non-streamed
+try:
+    output_check("4 output redacted (non-stream)", ask(BUILD, max_tokens=40).choices[0].message.content or "")
+except openai.APIError as e:
+    check("4 output redacted (non-stream)", False, f"request failed: {e}")
+
+# 5. output redaction, streamed
+try:
+    t0, first, parts = time.perf_counter(), None, []
+    for c in client.chat.completions.create(model=MODEL, max_tokens=40, stream=True, extra_body=NO_THINK,
+                                            messages=[{"role": "user", "content": BUILD}]):
+        piece = c.choices[0].delta.content if c.choices else None
+        if piece:
+            first = first or time.perf_counter() - t0
+            parts.append(piece)
+    output_check("5 output redacted (stream)", "".join(parts))
+    print(f"      time to first text {first * 1000:.0f} ms, {len(parts)} text chunks" if first else "      no text")
+except openai.APIError as e:
+    check("5 output redacted (stream)", False, f"request failed: {e}")
+
+# 6. logprobs refused while output inspection is on
+try:
+    client.chat.completions.create(model=MODEL, max_tokens=5, logprobs=True, extra_body=NO_THINK,
+                                   messages=[{"role": "user", "content": "hi"}])
+    check("6 logprobs -> 400", False, "got 200")
+except openai.BadRequestError as e:
+    code = e.body.get("code") if isinstance(e.body, dict) else None
+    check("6 logprobs -> 400", code == "logprobs_not_supported", f"code={code}")
 
 print(f"\n{'ALL PASSED' if not failures else 'FAILED: ' + ', '.join(failures)}")
 sys.exit(1 if failures else 0)

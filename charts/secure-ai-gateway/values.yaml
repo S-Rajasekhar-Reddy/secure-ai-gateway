@@ -29,6 +29,8 @@ config:
   inspection:
     enabled: true
     input: {secrets: block, pii: redact}
+    output: {secrets: redact, pii: redact}
+    stream_holdback_chars: 256
   upstreams: {}
   models: {}
   tenants: []

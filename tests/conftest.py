@@ -54,6 +54,10 @@ class FakeUpstream:
 
     def __init__(self):
         self.requests: list[httpx.Request] = []
+        self.reply = "Hello"        # what the fake model generates
+        self.chunk = 3              # streamed in pieces of this many characters
+        self.field = "content"      # or "reasoning_content"
+        self.raw_reply: bytes | None = None  # if set, returned as-is (e.g. a non-JSON 200)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -71,16 +75,27 @@ class FakeUpstream:
             return httpx.Response(400, json={"object": "error", "type": "BadRequestError",
                                              "message": "temperature must be non-negative"})
         body = json.loads(request.content)
+        if self.raw_reply is not None:
+            return httpx.Response(200, headers={"content-type": "application/json"}, content=self.raw_reply)
+        chat = request.url.path.endswith("/chat/completions")
         if body.get("stream"):
-            sse = "".join(f'data: {{"choices":[{{"delta":{{"content":"{w}"}}}}]}}\n\n' for w in ("Hel", "lo"))
+            pieces = [self.reply[i:i + self.chunk] for i in range(0, len(self.reply), self.chunk)]
+            if chat:
+                events = [{"object": "chat.completion.chunk", "choices": [{"delta": {self.field: w}}]} for w in pieces]
+            else:
+                events = [{"object": "text_completion", "choices": [{"text": w}]} for w in pieces]
+            sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
             if (body.get("stream_options") or {}).get("include_usage"):
                 sse += "data: " + json.dumps({"choices": [], "usage": USAGE}) + "\n\n"
             sse += "data: [DONE]\n\n"
             return httpx.Response(200, headers={"content-type": "text/event-stream", "server": "uvicorn"},
                                   content=sse.encode())
+        if not chat:
+            return httpx.Response(200, json={"object": "text_completion", "model": body["model"],
+                                             "choices": [{"text": self.reply}], "usage": USAGE})
         return httpx.Response(200, headers={"server": "uvicorn"},
                               json={"object": "chat.completion", "model": body["model"],
-                                    "choices": [{"message": {"role": "assistant", "content": "Hello"}}],
+                                    "choices": [{"message": {"role": "assistant", self.field: self.reply}}],
                                     "usage": USAGE})
 
     @property
