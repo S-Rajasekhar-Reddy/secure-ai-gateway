@@ -58,12 +58,44 @@ class Limits(_Strict):
     tokens_per_minute: int | None = Field(default=None, gt=0)
 
 
+Action = Literal["redact", "block", "flag", "off"]
+
+
+class DirectionPolicy(_Strict):
+    """What to do with each category found in one direction (request text, for now). None = inherit."""
+    secrets: Action | None = None
+    pii: Action | None = None
+
+    def over(self, base: "DirectionPolicy") -> "DirectionPolicy":
+        """This policy's fields, falling back to `base` field by field."""
+        return DirectionPolicy(secrets=self.secrets or base.secrets, pii=self.pii or base.pii)
+
+    def action(self, category: str) -> str:
+        return getattr(self, category) or "off"
+
+
+# Built-in defaults (docs/design.md, phase 5): a secret in a prompt is almost always a mistake, so block
+# it; personal data is replaced with placeholders so the request still works.
+DEFAULT_INPUT_POLICY = DirectionPolicy(secrets="block", pii="redact")
+
+
+class InspectionSettings(_Strict):
+    enabled: bool = True
+    input: DirectionPolicy = DirectionPolicy()
+
+
+class TenantInspection(_Strict):
+    input: DirectionPolicy = DirectionPolicy()
+
+
 class Tenant(_Strict):
     name: str
     key_sha256: list[str] = Field(min_length=1)
     models: list[str] = Field(min_length=1)
     # Overrides default_limits field by field. Every tenant must end up with both limits.
     limits: Limits | None = None
+    # Overrides the gateway's inspection policy category by category.
+    inspection: TenantInspection | None = None
 
     @field_validator("key_sha256")
     @classmethod
@@ -91,6 +123,7 @@ class GatewayConfig(_Strict):
     max_body_bytes: int = Field(default=1_048_576, gt=0)
     default_limits: Limits | None = None
     rate_limit: RateLimitSettings = RateLimitSettings()
+    inspection: InspectionSettings = InspectionSettings()
     upstreams: dict[str, Upstream]
     models: dict[str, Route]
     tenants: list[Tenant]
@@ -100,6 +133,13 @@ class GatewayConfig(_Strict):
         t = tenant.limits or Limits()
         return Limits(requests_per_minute=t.requests_per_minute or d.requests_per_minute,
                       tokens_per_minute=t.tokens_per_minute or d.tokens_per_minute)
+
+    def input_policy_for(self, tenant: Tenant) -> DirectionPolicy | None:
+        """Effective request-text policy (tenant over gateway over built-in defaults); None if disabled."""
+        if not self.inspection.enabled:
+            return None
+        pol = self.inspection.input.over(DEFAULT_INPUT_POLICY)
+        return tenant.inspection.input.over(pol) if tenant.inspection else pol
 
     @model_validator(mode="after")
     def _cross_refs(self) -> "GatewayConfig":

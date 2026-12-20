@@ -19,8 +19,10 @@ _TYPE_BY_STATUS = {
 
 
 class GatewayError(Exception):
-    def __init__(self, status: int, code: str, message: str, headers: dict[str, str] | None = None) -> None:
+    def __init__(self, status: int, code: str, message: str, headers: dict[str, str] | None = None,
+                 log_fields: dict | None = None) -> None:
         super().__init__(message)
+        self.log_fields = log_fields or {}  # extra access-log fields (never request content)
         self.status = status
         self.code = code
         self.message = message

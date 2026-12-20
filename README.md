@@ -7,7 +7,8 @@ controls and an audit trail in front of a model server, so teams can share one G
 access, routing, streaming proxy to vLLM, per-tenant rate limits (in memory or in Redis), and a
 container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
-Next: PII redaction and prompt-injection detection.
+In progress (phase 5): secret and PII inspection of requests is built; output scanning,
+prompt-injection detection and measured detection rates are next.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -23,10 +24,17 @@ Design and threat model: [docs/design.md](docs/design.md).
   default and a cap for `max_tokens`. Counters live in memory (one replica) or in Redis (shared
   across replicas; one atomic Lua script per update, using Redis's clock). If the limiter fails,
   requests get `503` by default (configurable).
+- **Request inspection (secrets and PII):** the text a request sends to the model is scanned for AWS
+  keys, GitHub tokens, `sk-` API keys, private keys, JWTs, emails, phone numbers, card numbers (Luhn),
+  Aadhaar (Verhoeff checksum) and PAN. Per tenant and category: `redact` (numbered placeholders such as
+  `[EMAIL_1]`), `block` (`400 content_blocked`, naming the type, never the value), `flag` (log only)
+  or `off`. Defaults: secrets blocked, PII redacted. Only text is scanned (not images or tool-call
+  arguments). Detector patterns are tested to stay linear on adversarial input.
 - **Input limits:** JSON only, body size cap enforced while reading.
 - **Request smuggling guard:** the body is parsed once and re-serialized before forwarding, so the backend sees exactly what was checked.
 - **Backend errors hidden:** upstream 5xx, 401 and 403 become a generic `502`; connection errors `502`, timeouts `504`.
-- **Logs:** one JSON line per request with tenant, model, status, tokens and timings; never prompts, completions or keys.
+- **Logs:** one JSON line per request with tenant, model, status, tokens, timings and counts of what
+  inspection found; never prompts, completions, keys or matched values.
 
 ## Roadmap
 
@@ -103,11 +111,14 @@ gateway/config.py     config schema and validation (upstreams, models, tenants)
 gateway/auth.py       API-key authentication
 gateway/handlers.py   request handling, streaming proxy, token settling
 gateway/ratelimit.py  per-tenant token buckets (requests/min, tokens/min)
+gateway/detectors.py  secret and PII detectors (regexes + checksums), redaction
+gateway/inspection.py request-text inspection: redact / block / flag per tenant policy
 gateway/app.py        FastAPI app (what you deploy)
 gateway/asgi.py       same handlers on plain Starlette (tests)
 gateway/keys.py       key generation CLI
 tests/                unit and proxy tests (fake upstream; real redis-server if installed)
-scripts/live_check.py OpenAI SDK check against a running gateway
+scripts/live_check.py OpenAI SDK check against a running gateway (auth, limits, streaming)
+scripts/live_check_inspection.py  same, for secret blocking and PII redaction
 charts/               Helm chart (k3s); Dockerfile builds the image
 docs/design.md        design, threat model, decisions, plan
 ```

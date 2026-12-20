@@ -1,7 +1,8 @@
 # secure-ai-gateway: design
 
 Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
-image and Helm chart on k3s. Phase 5 (PII redaction, prompt-injection detection) designed below, not built yet.
+image and Helm chart on k3s. Phase 5 in progress: request inspection for secrets and PII built (20 Dec); output scanning, the
+injection scorer and measured rates are next.
 
 ## Problem
 
@@ -48,6 +49,8 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
 5. Parse JSON; require an object with a string `model` (400).
 6. Authorize: the model must be in the tenant's list (404, same response as an unknown model).
 7. Output policy: no `max_tokens` → the route's `default_max_tokens`; above `max_tokens_cap` → 400.
+   Then content inspection of the request text (secrets/PII: redact, block with 400 `content_blocked`,
+   or flag), before the estimate below so it counts the redacted text.
 8. Tokens per minute: reserve an estimate (prompt bytes / 4 + max output × sequences, where `n`,
    `best_of` and batched prompts multiply); 429 if the bucket can't cover it, 400 if it exceeds the
    whole per-minute limit (waiting can't help, and SDKs retry 429s).
@@ -107,7 +110,7 @@ hashes per tenant, and multi-region.
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 
-## Phase 5 design: content inspection (agreed 20 Dec, not built yet)
+## Phase 5 design: content inspection (agreed 20 Dec; request side built 20 Dec)
 
 Goal: stop secrets and personal data from reaching the model or leaving it, and flag obvious prompt
 injection, with numbers for how well each detector works.
@@ -135,15 +138,16 @@ type, never the value), `flag` (log only). A streamed response can't become a 40
 streamed output ends the stream with an error event. Placeholders are not mapped back to the original
 values in responses (v1).
 
-Defaults (overridable per tenant):
+Defaults (overridable per tenant). Built so far: `enabled` and `input.secrets` / `input.pii`, plus `off`
+to ignore a category. The rest of this sketch is planned and the config rejects it until it exists:
 
 ```yaml
 inspection:
   enabled: true
-  stream_holdback_bytes: 256
-  injection_threshold: 0.5
-  input:  {secrets: block,  pii: redact, injection: flag}
-  output: {secrets: redact, pii: redact}
+  stream_holdback_bytes: 256     # planned (output scanning)
+  injection_threshold: 0.5       # planned (injection scorer)
+  input:  {secrets: block,  pii: redact, injection: flag}   # injection: planned
+  output: {secrets: redact, pii: redact}                    # planned
 tenants:
   - name: demo
     inspection: {input: {pii: flag}}   # this tenant may send PII; it is only counted

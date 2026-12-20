@@ -23,6 +23,14 @@ rate_limit:
   # redis_key_prefix: "sag:rl:"
   # redis_timeout_s: 0.5             # a slower Redis counts as a failure (see on_limiter_error)
 
+# Request inspection (phase 5): what to do when the text sent to the model contains a category.
+# Actions: redact (placeholders like [EMAIL_1]) | block (400 content_blocked) | flag (log only) | off
+inspection:
+  enabled: true
+  input:
+    secrets: block           # AWS/GitHub/sk- keys, private keys, JWTs
+    pii: redact              # emails, phones, cards (Luhn), Aadhaar (Verhoeff), PAN
+
 upstreams:
   p1-vllm:
     base_url: http://vllm.default.svc.cluster.local:8000   # from outside k3s: http://localhost:8000 via port-forward
@@ -44,3 +52,5 @@ tenants:
     limits:                    # optional; overrides default_limits field by field
       requests_per_minute: 60
       tokens_per_minute: 20000
+    # inspection:              # optional; overrides the gateway's policy category by category
+    #   input: {pii: flag}

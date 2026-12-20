@@ -25,6 +25,10 @@ config:
     tokens_per_minute: 20000
   rate_limit:
     on_limiter_error: closed
+  # Request inspection: redact | block | flag | off per category (see config/gateway.example.yaml).
+  inspection:
+    enabled: true
+    input: {secrets: block, pii: redact}
   upstreams: {}
   models: {}
   tenants: []

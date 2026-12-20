@@ -5,7 +5,8 @@ mounted by the FastAPI app in `app.py` and by a plain Starlette app in `asgi.py`
 
 Request path for /v1/chat/completions and /v1/completions:
     request id -> API key -> requests/min -> content type + size limit -> parse JSON
-    -> model allowed for tenant? -> max_tokens policy -> tokens/min (reserve estimate)
+    -> model allowed for tenant? -> max_tokens policy -> content inspection (secrets/PII)
+    -> tokens/min (reserve estimate)
     -> route to upstream -> forward a re-serialized body with fresh headers
     -> stream the response back -> settle tokens from the response's usage
 """
@@ -29,6 +30,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from .auth import KeyStore
 from .config import GatewayConfig, Route, Tenant
 from .errors import GatewayError
+from .inspection import inspect_input
 from .ratelimit import Backend, MemoryBackend, RateLimiter, redis_backend_from_config
 
 log = logging.getLogger("gateway.access")
@@ -107,9 +109,9 @@ def lifespan_for(gw: Gateway):
 # ---------------------------------------------------------------- helpers
 
 def _request_ids(request: Request) -> tuple[str, str | None]:
-    """(gateway id, caller's id). The gateway always mints its own id: it is forwarded to vLLM (which
-    uses it as its internal request id), so caller-chosen ids could collide across tenants. The caller's
-    id is kept only for the log, and only if it is safe to log (stops log injection)."""
+    """(gateway id, caller's id). The gateway always mints its own id and forwards it to vLLM, so logs,
+    errors and responses carry an id the gateway knows is unique. The caller's id is kept only for the
+    log, and only if it is safe to log (stops log injection)."""
     client = request.headers.get("x-request-id", "")
     return uuid.uuid4().hex, (client if _SAFE_REQUEST_ID.match(client) else None)
 
@@ -334,6 +336,9 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         fields["model"] = model
         route = gw.cfg.models[model]
         max_output = _apply_output_policy(body, route)
+        # Content inspection before the token estimate, so the estimate uses the redacted text.
+        if (policy := gw.cfg.input_policy_for(tenant)) is not None:
+            fields.update(inspect_input(body, policy).log_fields())
         if route.upstream_model:
             body["model"] = route.upstream_model
         stream = body.get("stream") is True
@@ -369,6 +374,7 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         if reserved and tenant is not None:
             await _settle(gw, tenant.name, reserved, 0)  # nothing was generated
             fields["tokens_charged"] = 0
+        fields.update(e.log_fields)
         fields.update(status=e.status, error=e.code, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
         _access_log(**fields)
         if e.status != 429:
