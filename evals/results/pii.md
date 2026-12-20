@@ -1,6 +1,6 @@
 # Secret/PII detector evaluation
 
-Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit a8c8c07. Machine: x86_64 CPython 3.12.3.
+Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit 3f07f3a. Machine: x86_64 CPython 3.12.3.
 
 Synthetic data written alongside the detectors: it measures the cases we thought of, including forms we know we miss. Real traffic will differ.
 
@@ -58,4 +58,4 @@ Synthetic data written alongside the detectors: it measures the cases we thought
 | uuid | 40 | 0 | - |
 | version | 40 | 0 | - |
 
-## Detector time per sample: p50 10.5 µs, p99 80.1 µs, max 127.1 µs
+## Detector time per sample: p50 10.6 µs, p99 85.9 µs, max 173.3 µs

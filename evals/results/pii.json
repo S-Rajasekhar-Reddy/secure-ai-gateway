@@ -2,7 +2,7 @@
   "meta": {
     "seed": 20261220,
     "samples": 3160,
-    "commit": "a8c8c07",
+    "commit": "3f07f3a",
     "machine": "x86_64 CPython 3.12.3"
   },
   "per_type": {
@@ -258,8 +258,8 @@
     "rate": 0.0345
   },
   "timing_us": {
-    "p50": 10.5,
-    "p99": 80.1,
-    "max": 127.1
+    "p50": 10.6,
+    "p99": 85.9,
+    "max": 173.3
   }
 }
