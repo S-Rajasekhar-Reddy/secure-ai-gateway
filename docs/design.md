@@ -1,8 +1,9 @@
 # secure-ai-gateway: design
 
-Status: 20 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
-image and Helm chart on k3s. Phase 5 in progress: secrets and PII inspection of requests and of model
-output (streamed and not) and prompt-injection heuristics built and measured (20 Dec).
+Status: 28 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
+image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of requests and of model
+output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 design (traces,
+audit log, MCP permission policies) agreed 28 Dec; not built yet.
 
 ## Problem
 
@@ -76,14 +77,14 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Spoofing | Calling without a key, guessing keys | 256-bit random keys, stored as SHA-256 only; uniform 401 | v0.1 |
 | Tampering | Duplicate JSON keys or parser differences so the backend sees a different `model` than the gateway checked | Parse once, forward the re-serialized body | v0.1 |
 | Tampering | Prompt injection in user input or retrieved content | Injection detection on input (flag/block) | Phase 5 |
-| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | ids phase 4; audit Phase 6 |
+| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | Phase 6 (designed) |
 | Information disclosure | Model enumeration across tenants | Same 404 for unknown and not-allowed models; `/v1/models` lists only the tenant's | v0.1 |
 | Information disclosure | Secrets or PII in prompts, model output and logs | Logs exclude prompts, keys and matched values; secret/PII redaction or blocking on input and output (incl. streams and thinking text); logprobs refused while output inspection is on | v0.1 logs; inspection phase 5 |
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
-| Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 |
+| Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | Phase 6 (designed) |
 | Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring and P1's load Jobs) reaches vLLM | Chart option; on for local k3s |
 | Elevation of privilege | Compromised gateway pod used against the cluster | Non-root, read-only root FS, all capabilities dropped, no service-account token; Redis reachable only from gateway pods | Phase 4 chart |
 
@@ -109,6 +110,14 @@ hashes per tenant, and multi-region.
 | Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
+| Client `traceparent` becomes a span link, not the parent | Callers can't graft gateway spans onto other traces or force sampling | The client's trace and the gateway's trace are two traces joined by a link |
+| Tracing never blocks requests (async export, drop on failure) | Observability must not cause outages | Spans can be lost while the collector is down; the audit log is the record |
+| Audit log separate from the access log, hash-chained, checkpoints sent to the OTel pipeline | Edits, deletions and reordering are detectable; checkpoints live where the file owner can't rewrite them | A second sink to run; a chain per instance, so verification is per instance |
+| Audit write failure fails closed (503), configurable | A security gateway that silently stops auditing is worse than one that stops serving | An audit-volume problem becomes an outage unless switched to `open` |
+| MCP 2026-07-28 only | Stateless (any replica), header mirroring built for gateways, current SDKs speak it | Older session-based clients are refused until a compatibility layer is built |
+| MCP header–body mismatch → 400 `-32020` | Same parser-differential class as duplicate JSON keys | Strict clients only; matches the spec's server rule |
+| MCP default-deny on methods and tools | A new upstream tool shouldn't become available to every tenant automatically | Each tool must be listed per tenant (prefix patterns keep it short) |
+| Denied tool call = JSON-RPC error inside HTTP 200 | MCP clients show it as a tool error the agent can handle | Not visible as an HTTP error code in plain access logs (the audit log has it) |
 
 ## Phase 5 design: content inspection (agreed 20 Dec; secrets/PII on input and output built 20 Dec)
 
@@ -221,13 +230,137 @@ results table.
 - Reported per type: precision, recall, false-positive rate; plus detector time per request (p50/p99).
   End-to-end latency against direct-to-vLLM stays in phase 7.
 
+## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; not built yet)
+
+**Done when (from the plan, made measurable):**
+1. One request is traceable end to end: a single trace in Tempo shows the gateway's steps and vLLM's own
+   span, joined by the trace id the gateway forwarded.
+2. Denied tool calls are logged: an MCP `tools/call` to a tool the tenant may not use is refused, and the
+   refusal is in the audit log with tenant, server, tool and reason.
+3. The audit log is tamper-evident: `scripts/verify_audit.py` passes on an untouched log and fails, naming
+   the first bad line, when a line is edited, deleted or reordered.
+
+### 1. Tracing (OpenTelemetry)
+
+- **Pipeline:** gateway (OpenTelemetry SDK, OTLP) → OpenTelemetry Collector → Grafana Tempo, viewed in the
+  Grafana that P1 already runs. vLLM exports to the same collector with `--otlp-traces-endpoint`
+  (flag confirmed present in vLLM 0.33.0 on 28 Dec).
+- **Spans per chat request:** `gateway.request` (server span) with children `auth`, `ratelimit.requests`,
+  `inspection.input`, `ratelimit.tokens`, `upstream` (client span; `traceparent` sent to vLLM), and
+  `settle`. Output inspection and injection scoring add span events (counts and actions only).
+- **Attributes:** request id, tenant, public model, upstream, status, tokens reserved/charged, inspection
+  counts, and the OpenTelemetry GenAI names where they fit (`gen_ai.request.model`,
+  `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`). Never prompts, completions, matched values,
+  keys or tool arguments: the same rule as the access log.
+- **A client's `traceparent` is not trusted as the parent.** The gateway starts its own root span and adds
+  the client's context as a span link. A caller can't then attach gateway spans to someone else's trace
+  or force sampling. The trace id goes back to the client in a response header (`x-trace-id`) beside the
+  request id.
+- **Sampling:** parent-based, `always_on` locally; ratio configurable for real deployments. Errors and
+  denials are always recorded in the audit log whatever the sampling rate, so tracing is for debugging,
+  not the record of what happened.
+- **Failure:** the exporter is asynchronous (batch processor). If the collector is down, spans are dropped
+  and the request path is unaffected. That is deliberate: tracing must not become an outage cause.
+- **Off by default in code, on in values-local.** No OTLP endpoint configured means a no-op tracer.
+
+### 2. Audit log (tamper-evident)
+
+- **What it records:** security decisions and outcomes, not traffic. One event per completed request
+  (same facts as the access log), plus one per decision: auth failure, rate-limit denial, inspection
+  block/redact/flag, injection flag/block, MCP method denied, tool hidden from a list, tool call allowed,
+  tool call denied, upstream failure, and gateway start (config hash, version).
+- **Schema v1 (JSON lines):** `v`, `seq`, `ts`, `instance`, `event`, `request_id`, `trace_id`, `tenant`,
+  `decision`, `reason`, and event-specific fields (`model`, `mcp_server`, `tool`, counts). No prompt text,
+  tool arguments or results, matched values or keys.
+- **Hash chain:** each line carries `prev` (hash of the previous line) and `hash` = SHA-256 of the
+  canonical JSON of the line without `hash`. The first line of each instance's chain is a `chain.start`
+  event with a random chain id. Editing, deleting or reordering any line breaks every hash after it.
+- **Anchors:** a chain alone can be rewritten wholesale by someone who controls the file. So every N
+  events (and at shutdown) the gateway emits a `chain.checkpoint` (seq + hash) to a second place, the
+  OpenTelemetry pipeline as a log/span event, which the file's owner can't silently rewrite. The verifier
+  can check the file against checkpoints when given them. Checkpoints sent while the collector is down
+  are lost; the chain itself still detects edits.
+- **Where it goes:** an append-only JSONL file (path in config; the chart mounts a volume) with an
+  optional copy to stdout. One chain per gateway instance, so replicas never contend for a shared counter.
+- **Writes are synchronous with the decision.** Denial events are written and flushed before the
+  refusal is returned; the `request.completed` event is written when the request finishes, like the
+  access log line. If the audit sink can't be written, the gateway fails closed with 503
+  (configurable, like the Redis limiter), because a security gateway that silently stops auditing is
+  worse than one that stops serving.
+- **`scripts/verify_audit.py`:** recomputes the chain, reports the first broken `seq`, and checks
+  checkpoints if supplied.
+
+### 3. MCP proxy with permission policies
+
+- **What it is:** the gateway exposes `POST /mcp/{server}` in front of configured upstream MCP servers.
+  Clients use the gateway URL and their gateway API key; the upstream's own credential (if any) comes
+  from an env var, as with vLLM. One tenant key works for chat and MCP.
+- **Protocol: MCP 2026-07-28 only (Streamable HTTP, stateless).** It has no sessions, so any replica can
+  serve any request, and it mirrors the method and tool name into headers (`MCP-Protocol-Version`,
+  `Mcp-Method`, `Mcp-Name`). Older revisions (`2025-11-25` and earlier, with `initialize` and
+  `Mcp-Session-Id`) get `400` with `UnsupportedProtocolVersionError` listing `2026-07-28`; GET and DELETE
+  get `405`. Support for the older session-based revisions is out of scope for phase 6.
+- **Request path:**
+  1. Request id; authenticate the key (401); requests per minute (429), shared with chat.
+  2. `Origin` check: if present and not in the allow-list, 403 (the spec requires servers to validate it).
+  3. Body limit, JSON parse; one JSON-RPC request per POST (batches and client-sent responses refused).
+  4. **Header–body check:** `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must be present and match
+     the body (decoding the `=?base64?…?=` form), else 400 with JSON-RPC `-32020 HeaderMismatch`. This is
+     the MCP version of the parser-differential problem the chat path solves by re-serializing.
+  5. **Policy:** per tenant, per server: allowed methods (default: `server/discover`, `tools/list`,
+     `tools/call`, `ping`; everything else denied, including `subscriptions/listen`, resources and
+     prompts until a tenant is given them) and allowed tools (exact names or `prefix*`, plus an explicit
+     deny list that wins). Unknown server: 404, same as a server the tenant can't use.
+  6. Forward a re-serialized body with fresh headers, adding trace context to the upstream request both
+     as `traceparent` and in `params._meta` (the 2026-07-28 convention). `Mcp-Param-*` headers are passed
+     through unchanged; the upstream validates them against the body.
+  7. Response: JSON or SSE, streamed back. `tools/list` results are filtered to the tools the tenant may
+     use (hidden tools are counted in the audit event, not named to the client). `tools/call` outcome
+     (`isError` true/false) goes into the audit event; result content is not inspected or logged.
+- **Denied tool call response:** HTTP 200 with a JSON-RPC error (code `-32003`, message
+  `tool not permitted`), so standard MCP clients surface it as a normal tool error instead of a transport
+  failure. (The exact code is checked against the Python and TypeScript SDKs' own codes in session 5 so
+  it can't be mistaken for one of theirs.) The audit event records the tenant, server, tool name and the rule that denied it.
+- **Why filter `tools/list` as well as deny calls:** a model can't be talked into calling a tool it never
+  saw, and the tenant's agents don't waste turns on tools that will be refused. Denying the call is the
+  control; filtering the list is defence in depth.
+- **Testing:** a small MCP server built with the official Python SDK 2.x (`mcp` package), with harmless
+  tools plus a `delete_everything` tool that only one tenant may call. Unit tests use a fake upstream;
+  the live check runs the real SDK client through the gateway on k3s.
+
+### 4. Not in phase 6 (recorded so it isn't assumed)
+
+- Secret/PII inspection of MCP tool arguments and results (the phase 5 detectors could be reused; phase 7
+  candidate).
+- MCP authorization (OAuth) between client and gateway; tenants still use gateway API keys.
+- Session-based MCP revisions (2025-11-25 and earlier) and the deprecated HTTP+SSE transport.
+- Policies on tool calls inside chat completions (`tools` / `tool_calls`).
+- OpenTelemetry metrics (Prometheus already covers P1; revisit with the latency work in phase 7).
+
+### 5. Sessions (about 3 hours each, from 4 Jan; phase 7 starts 25 Jan)
+
+1. Design into `docs/design.md`; deploy OTel Collector + Tempo on k3s with the Grafana data source; confirm
+   vLLM 0.33.0's `--otlp-traces-endpoint` and turn it on in P1's values.
+2. Tracing in the gateway (spans, links, attributes, `x-trace-id`), tests with an in-memory exporter; live:
+   one trace in Tempo from gateway into vLLM.
+3. Audit log module (schema, chain, checkpoints, fail-closed), wired to every decision point;
+   `verify_audit.py` with tamper tests.
+4. MCP proxy core: endpoint, header–body check, method allow-list, re-serialize, JSON and SSE pass-through,
+   config and chart.
+5. MCP policies: `tools/list` filtering, `tools/call` deny, audit events, `_meta` trace context; test MCP
+   server (Python SDK 2.x) and `scripts/live_check_mcp.py`.
+6. Deploy on k3s, live checks for all three done criteria, results in the README, post draft.
+
+Spare capacity before 25 Jan goes to the two phase 6 OSS contributions (most likely something found in the
+OTel, Tempo or MCP SDK code while building).
+
 ## Plan
 
 | Phase (starts) | Milestone | Done when |
 |---|---|---|
 | 4 (30 Nov) | Core: auth, routing, proxy, **rate limits** (requests/min + tokens/min, Redis), Docker image, Helm chart in front of P1 | OpenAI SDK works through the gateway against P1 on k3s; limits return 429 with `Retry-After` |
 | 5 (21 Dec) | PII redaction and prompt-injection detection | Measured detection and false-positive rates on a labelled test set |
-| 6 (4 Jan) | OpenTelemetry traces + audit log; MCP tool permission policies | A request is traceable end to end; denied tool calls are logged |
+| 6 (4 Jan) | OpenTelemetry traces + audit log; MCP tool permission policies | One request is a single trace in Tempo, gateway steps plus vLLM's span; a denied MCP `tools/call` is refused and in the audit log with tenant, server, tool and reason; `scripts/verify_audit.py` passes on an untouched log and names the first bad line of an edited, deleted or reordered one |
 | 7 (25 Jan) | Red-team suite and latency overhead | Attack suite in CI; added p50/p99 latency vs direct-to-vLLM published |
 | 8 (8 Feb) | Ship: write-up, demo video, post | v1.0 tag, target ~28 Feb |
 
