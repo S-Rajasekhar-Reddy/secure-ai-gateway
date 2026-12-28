@@ -1,0 +1,50 @@
+# OpenTelemetry Collector for local k3s: OTLP in (gRPC 4317, HTTP 4318), Tempo out.
+# Chart: opentelemetry-collector from https://open-telemetry.github.io/opentelemetry-helm-charts
+# (version pinned in the Makefile).
+fullnameOverride: otel-collector
+mode: deployment
+image:
+  repository: otel/opentelemetry-collector-k8s
+
+config:
+  receivers:                # OTLP only; null removes the chart's other defaults
+    jaeger: null
+    zipkin: null
+    prometheus: null
+  exporters:
+    otlp_grpc/tempo:
+      endpoint: tempo.monitoring.svc.cluster.local:4317
+      tls:
+        insecure: true      # plain gRPC inside the cluster
+    # Off by default: defined, but in no pipeline. To print spans in the collector's log, add
+    # `debug` to the traces exporters below.
+    debug:
+      verbosity: detailed
+  service:
+    pipelines:
+      logs: null
+      metrics: null
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp_grpc/tempo]
+
+ports:
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+serviceAccount:
+  automountServiceAccountToken: false

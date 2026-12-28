@@ -1,0 +1,23 @@
+# Grafana Tempo for local k3s: one pod, traces on a local disk volume.
+# Chart: tempo from https://grafana-community.github.io/helm-charts (version pinned in the Makefile).
+fullnameOverride: tempo
+
+# Receivers stay at the chart defaults: OTLP is the one used here, and the chart's Service template fails to
+# render when the Jaeger block is removed.
+tempo:
+  retention: 48h            # enough to look at yesterday's traces; not an archive
+  reportingEnabled: false   # no anonymous usage reports to Grafana Labs
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+# Keeps traces across pod and WSL restarts.
+persistence:
+  enabled: true
+  size: 5Gi
+
+serviceAccount:
+  automountServiceAccountToken: false
