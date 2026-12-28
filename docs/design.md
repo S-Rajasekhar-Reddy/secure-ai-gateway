@@ -77,14 +77,14 @@ Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plu
 | Spoofing | Calling without a key, guessing keys | 256-bit random keys, stored as SHA-256 only; uniform 401 | v0.1 |
 | Tampering | Duplicate JSON keys or parser differences so the backend sees a different `model` than the gateway checked | Parse once, forward the re-serialized body | v0.1 |
 | Tampering | Prompt injection in user input or retrieved content | Injection detection on input (flag/block) | Phase 5 |
-| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | Phase 6 (designed) |
+| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | ids phase 4; audit Phase 6 (designed) |
 | Information disclosure | Model enumeration across tenants | Same 404 for unknown and not-allowed models; `/v1/models` lists only the tenant's | v0.1 |
 | Information disclosure | Secrets or PII in prompts, model output and logs | Logs exclude prompts, keys and matched values; secret/PII redaction or blocking on input and output (incl. streams and thinking text); logprobs refused while output inspection is on | v0.1 logs; inspection phase 5 |
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
-| Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | Phase 6 (designed) |
+| Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 (designed) |
 | Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring and P1's load Jobs) reaches vLLM | Chart option; on for local k3s |
 | Elevation of privilege | Compromised gateway pod used against the cluster | Non-root, read-only root FS, all capabilities dropped, no service-account token; Redis reachable only from gateway pods | Phase 4 chart |
 
