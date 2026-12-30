@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:  # never pull_request_target: that would run a fork's code with this repo's token
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # with pipefail
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Actions are pinned by commit; the tag is only a comment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the locked versions
+        run: |
+          python -m venv .venv
+          make install
+
+      - name: Locks match this environment and both images
+        run: make image mcp-demo-image lock-check
+
+      - name: Install redis-server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          for _ in $(seq 20); do redis-cli ping && exit 0; sleep 0.5; done
+          echo "redis-server did not start"; exit 1
+
+      - name: Tests (none may be skipped)
+        env:
+          REDIS_URL: redis://localhost:6379/0
+          PYTEST_ADDOPTS: -rs
+        run: |
+          make test | tee "$RUNNER_TEMP/test.txt"
+          if grep -E '[0-9]+ skipped' "$RUNNER_TEMP/test.txt"; then echo "tests were skipped"; exit 1; fi
+
+      - name: Red-team suite, and its scorecard is up to date
+        run: |
+          make redteam
+          git diff --exit-code redteam/results/scorecard.md
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: v3.22.1
+          checksum-policy: required
+      - name: Helm chart
+        run: make chart-lint
