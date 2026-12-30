@@ -4,6 +4,9 @@
 {{- if and (not .Values.redis.enabled) (gt (int .Values.replicaCount) 1) }}
 {{- fail "replicaCount > 1 needs redis.enabled: in-memory rate limits are per replica" }}
 {{- end }}
+{{- if and .Values.config.audit.directory (gt (int .Values.replicaCount) 1) }}
+{{- fail "replicaCount > 1 is not supported with config.audit.directory: the audit volume is mounted by one pod" }}
+{{- end }}
 {{- if not .Values.config.tenants }}
 {{- fail "config.tenants is empty: nobody could call the gateway" }}
 {{- end }}

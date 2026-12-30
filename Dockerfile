@@ -2,7 +2,9 @@
 #   make image            # builds secure-ai-gateway:<git sha>
 # The config is not baked in: mount it at /etc/gateway/gateway.yaml (the Helm chart uses a ConfigMap).
 
-FROM python:3.12-slim
+# Pinned by digest, so a rebuild gets the same base. It gets no security fixes until this is updated:
+#   docker buildx imagetools inspect python:3.12-slim
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 RUN useradd --system --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin gateway
 WORKDIR /app
 # Exactly the versions the tests ran with (`make lock`), each file checked against its hash. Wheels only,

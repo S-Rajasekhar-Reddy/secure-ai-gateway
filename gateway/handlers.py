@@ -66,6 +66,8 @@ _SETTLE_TIMEOUT_S = 2.0
 _CLOSE_TIMEOUT_S = 2.0
 # Access-log `outcome` when the client left before its response had been relayed.
 _CLIENT_LEFT = "client_disconnected"
+# Logged `status` when it left before any response was sent: nginx's "client closed request". Never sent.
+_NO_RESPONSE = 499
 
 
 class Gateway:
@@ -175,7 +177,7 @@ def _record_end(gw: Gateway, fields: dict, *, audited: bool = True, sent: bool =
     audit event of this request couldn't be written.
 
     Returns the 503 to send instead of the response, if the audit log failed and must not (on_write_error:
-    closed). With `sent` the response is already out, so there is nothing left to replace."""
+    closed). With `sent` the response is already out, or nobody is left to get one: nothing to replace."""
     refusal = None
 
     def refuse() -> None:
@@ -371,23 +373,30 @@ class _RelayedResponse(StreamingResponse):
     generator is never started, so nothing in it runs. `finish` is therefore also the background task,
     and is called once more here, because Starlette skips the background task when `send` fails (servers
     with ASGI spec 2.4 or later). It must do its work only once and must not depend on who calls it.
-    `client_left` is called as soon as the client is known to be gone."""
+    `client_left(started)` is called as soon as the client is known to be gone; `started` says whether the
+    response headers had been sent by then."""
 
     def __init__(self, relay: AsyncIterator[bytes], finish: Callable[[], Awaitable[None]],
-                 client_left: Callable[[], None], status_code: int, headers: dict[str, str]) -> None:
+                 client_left: Callable[[bool], None], status_code: int, headers: dict[str, str]) -> None:
         super().__init__(relay, status_code=status_code, headers=headers, background=BackgroundTask(finish))
         self._finish = finish
         self._client_left = client_left
+        self._started = False
 
     async def listen_for_disconnect(self, receive) -> None:
         await super().listen_for_disconnect(receive)
-        self._client_left()
+        self._client_left(self._started)
 
     async def __call__(self, scope, receive, send) -> None:
+        async def tracked_send(message) -> None:
+            await send(message)
+            if message["type"] == "http.response.start":
+                self._started = True
+
         try:
-            await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, tracked_send)
         except ClientDisconnect:
-            self._client_left()  # handled: nobody is left to tell
+            self._client_left(self._started)  # handled: nobody is left to tell
         finally:
             await self._finish()
 
@@ -429,8 +438,8 @@ async def proxy_completion(request: Request) -> Response:
         response = await _proxy(request, rid, fields, trace)
     except ClientDisconnect:
         # The client left while sending its request: nothing was forwarded or reserved, and there is
-        # nobody to answer, so no status is logged. The response only satisfies the server.
-        fields["outcome"] = _CLIENT_LEFT
+        # nobody to answer. The response below only satisfies the server.
+        fields.update(status=_NO_RESPONSE, outcome=_CLIENT_LEFT)
         _finish(gw, trace, fields, sent=True)
         response = Response(status_code=400)
     except Exception:
@@ -540,11 +549,16 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage, output_filter=out_filter)
 
     sent = 0
-    relayed = finishing = False
+    relayed = finishing = unsent = False
 
-    def client_left() -> None:
-        if not relayed:  # http.disconnect also arrives after a complete response
-            fields["outcome"] = _CLIENT_LEFT
+    def client_left(started: bool) -> None:
+        nonlocal unsent
+        if relayed:  # http.disconnect also arrives after a complete response
+            return
+        fields["outcome"] = _CLIENT_LEFT
+        if not started:
+            unsent = True
+            fields.update(status=_NO_RESPONSE, upstream_status=status)
 
     async def finish() -> None:
         """The end of the request: settle, log, end the trace, close the upstream. Runs once, shielded
@@ -568,7 +582,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
                 audited = gw.audit.inspected("output", fields)
             if tap.uninspectable:
                 fields["error"] = "output_uninspectable"
-            fields.update(tokens_charged=actual, bytes_out=sent,
+            fields.update(tokens_charged=actual, bytes_out=0 if unsent else sent,
                           latency_ms=round((time.perf_counter() - t0) * 1000, 1))
             _finish(gw, trace, fields, audited=audited, sent=True)
             # Already closed after a complete response. After a disconnect this is what tells the model
@@ -648,13 +662,15 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
             problem, body = "not_json", None
     up_span.set_attributes(_usage_attributes(body))
     trace.close(up_span)
-    if await request.is_disconnected():  # the client left while the model was answering
-        fields["outcome"] = _CLIENT_LEFT
+    gone = await request.is_disconnected()  # the client left while the model was answering
+    if gone:
+        fields.update(status=_NO_RESPONSE, upstream_status=upstream.status_code, outcome=_CLIENT_LEFT)
     if body is None:
         await _settle(gw, trace, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
-        fields.update(status=502, error="output_uninspectable", detail=problem, tokens_charged=reserved,
+        fields.update(status=_NO_RESPONSE if gone else 502, error="output_uninspectable", detail=problem,
+                      tokens_charged=reserved,
                       latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-        e = _finish(gw, trace, fields) or GatewayError(
+        e = _finish(gw, trace, fields, sent=gone) or GatewayError(
             502, "output_uninspectable", "The model response could not be inspected.",
             headers={k: v for k, v in headers.items() if k.startswith("x-ratelimit")})
         return e.response(rid)
@@ -666,9 +682,9 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
     fields.update(found)
     add_finding_events(trace.root, found)
     audited = gw.audit.inspected("output", fields)
-    fields.update(tokens_charged=actual, bytes_out=len(payload),
+    fields.update(tokens_charged=actual, bytes_out=0 if gone else len(payload),
                   latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-    if refusal := _finish(gw, trace, fields, audited=audited):
+    if refusal := _finish(gw, trace, fields, audited=audited, sent=gone):
         return refusal.response(rid)  # an answer that can't be recorded isn't given
     headers["content-type"] = "application/json"
     return Response(payload, status_code=200, headers=headers)

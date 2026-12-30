@@ -134,8 +134,9 @@ class RequestTrace:
             if (value := fields.get(field)) is not None:
                 self.root.set_attribute(attribute, value)
         status = fields.get("status")
-        # A stream that broke after a 200 was sent has an error but keeps its status.
-        if (isinstance(status, int) and status >= 500) or (status == 200 and "error" in fields):
+        # A stream that broke after a 200 was sent has an error but keeps its status; so does a failure whose
+        # client had already left (499).
+        if (isinstance(status, int) and status >= 500) or (status in (200, 499) and "error" in fields):
             self.root.set_status(ot.StatusCode.ERROR)
         self.root.end()
 

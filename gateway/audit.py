@@ -238,7 +238,9 @@ class AuditLog:
         if error is None:
             decision = "allow"
         else:  # a stream that broke keeps its status 200
-            decision = "deny" if 400 <= fields.get("status", 500) < 500 else "error"
+            # 499 (the client left) isn't a refusal either.
+            status = fields.get("status", 500)
+            decision = "deny" if 400 <= status < 500 and status != 499 else "error"
         return self.record("request.completed", {**fields, "decision": decision,
                                                  "reason": error or fields.get("outcome")})
 

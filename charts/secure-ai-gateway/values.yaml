@@ -5,7 +5,8 @@ image:
   tag: ""                  # required; `make deploy` sets it to the image it just built
   pullPolicy: IfNotPresent
 
-# More than 1 needs redis.enabled (in-memory limits are per replica, so they would multiply).
+# More than 1 needs redis.enabled (in-memory limits are per replica, so they would multiply) and the audit
+# log off (config.audit.directory).
 replicaCount: 1
 
 service:
@@ -42,8 +43,8 @@ config:
   tenants: []
 
 # The volume mounted at config.audit.directory. Without persistence it is an emptyDir, and the audit log
-# is lost with the pod. The claim is kept when the release is uninstalled. With replicaCount > 1 on
-# several nodes, use an accessMode or storage class that all of them can mount: every pod writes its own files.
+# is lost with the pod. The claim is kept when the release is uninstalled. The chart refuses
+# replicaCount > 1 while the audit log is on: the volume is meant for one pod.
 audit:
   persistence:
     enabled: false

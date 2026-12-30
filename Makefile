@@ -46,6 +46,8 @@ image-import: image  ## Copy the image from Docker into k3s's containerd
 chart-lint:  ## Lint and render the chart with the local values
 	helm lint $(CHART) -f $(CHART)/values-local.yaml --set image.tag=lint
 	helm template $(RELEASE) $(CHART) -n $(NAMESPACE) -f $(CHART)/values-local.yaml --set image.tag=lint >/dev/null
+	@helm template $(RELEASE) $(CHART) -f $(CHART)/values-local.yaml --set image.tag=lint --set replicaCount=2 2>&1 \
+	  | grep -q "not supported with config.audit.directory" || { echo "chart accepts 2 replicas with the audit log on"; exit 1; }
 	@echo "chart OK"
 
 deploy: chart-lint image-import  ## Build, import and install/upgrade the gateway on k3s

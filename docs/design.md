@@ -89,9 +89,10 @@ said `status: 200` with nothing to show that the client had left.
 **Now.** One finish step (settle, log, end the trace, close the upstream) runs exactly once, shielded from
 cancellation. The relay calls it, the response's background task calls it, and so does a `finally` around the whole
 response, because Starlette skips the background task when `send` fails (servers with ASGI spec 2.4 or later).
-The access log and `gateway.request` record `client_disconnected`; `status` stays what the gateway
-sent or was about to send. A client that leaves while still uploading its request gets the same outcome
-and no status (before: a 500 `internal_error`).
+The access log and `gateway.request` record `client_disconnected`; `status` is what
+was sent, or 499 (nginx's "client closed request", only ever logged) if the client left before any response:
+while still uploading its request (before: a 500 `internal_error`), before the response headers went out, or
+before an inspected answer. The upstream's own status is then in `upstream_status`.
 
 **Not covered.** If the client leaves while the model is still working on a non-streamed answer, the gateway
 doesn't stop the model: it waits for the answer, charges its real usage and records the outcome.
@@ -136,7 +137,7 @@ hashes per tenant, and multi-region.
 | Upstream client stays on `httpx`; tests add `httpx2` | Starlette's TestClient now prefers `httpx2` and warns on `httpx`; the proxy path doesn't need to move | Two HTTP libraries in the dev environment |
 | Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
 | A request is finished by one step that runs once, called from the relay, the background task and a `finally` around the response | Each of the three is skipped on some disconnect path; together they cover all of them | The step must be safe to call more than once |
-| Hashed lock files; the image installs with `--require-hashes` and copies the gateway in | Tests and image run the same package versions (before 30 Dec they didn't: FastAPI 0.165.0 and 0.170.4), and a changed package file is refused | Updates are a deliberate `make lock UPGRADE=1`; the Python patch version can still differ between a laptop and the image |
+| Hashed lock files; the image installs with `--require-hashes` and copies the gateway in | Tests and image run the same package versions (before 30 Dec they didn't: FastAPI 0.165.0 and 0.170.4), and a changed package file is refused | Updates are a deliberate `make lock UPGRADE=1`; the Python patch version can still differ between a laptop and the image. The base image is pinned by digest, so its fixes also wait for an edit |
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 | Client `traceparent` becomes a span link, not the parent | Callers can't graft gateway spans onto other traces or force sampling | The client's trace and the gateway's trace are two traces joined by a link |
@@ -315,8 +316,8 @@ results table.
 - **Hash chain:** each line carries `prev` (hash of the previous line) and `hash` = SHA-256 of the
   canonical JSON of the line without `hash`. Editing, deleting or reordering any line breaks the chain there.
 - **One file per gateway start, one chain per file.** The first line is `chain.start`: a random chain id, the
-  gateway version and a hash of the running config (this is also the "gateway start" event). Replicas never
-  contend for a shared counter, and a line cut short by a crash is never continued.
+  gateway version and a hash of the running config (this is also the "gateway start" event). Gateways never
+  share a counter, and a line cut short by a crash is never continued.
 - **Checkpoints:** a chain alone can be rewritten wholesale, cut short at the end, or deleted by someone who
   controls the file. So at the start, after every N events (100 by default) and at shutdown the gateway sends a
   `chain.checkpoint` (chain id, seq, hash) as an OpenTelemetry log record to the Collector, whose file
@@ -324,8 +325,8 @@ results table.
   change that volume. The exporter needs `append: true`: by default it empties its file at every start.
   Checkpoints are sent in the background; those sent while the Collector is down are lost, and requests are
   unaffected.
-- **Where it goes:** the directory in `audit.directory` (the chart mounts a volume there and keeps its claim on
-  uninstall), with an optional copy in the container log (`copy_to_log`). Off when no directory is set; on in
+- **Where it goes:** the directory in `audit.directory` (the chart mounts a volume there, keeps its claim on
+  uninstall, and refuses more than one replica while the audit log is on), with an optional copy in the container log (`copy_to_log`). Off when no directory is set; on in
   values-local.
 - **Writes are synchronous with the decision.** Decision events are written before the request goes on, and a
   refusal's events before the refusal is returned.

@@ -185,7 +185,7 @@ def test_client_disconnect_is_recorded(tmp_path):
             await app(scope, receive, send)
     asyncio.run(main())
     assert decisions(tmp_path) == [("request.completed", "allow", "client_disconnected")]
-    assert events(tmp_path)[-1]["outcome"] == "client_disconnected"
+    assert events(tmp_path)[-1]["outcome"] == "client_disconnected" and events(tmp_path)[-1]["status"] == 499
 
 
 @pytest.mark.parametrize("stream", [False, True])

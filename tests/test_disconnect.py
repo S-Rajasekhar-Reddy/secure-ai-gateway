@@ -126,6 +126,13 @@ def check_finished_once(r: Result, *, charged):
     assert r.body.closed
 
 
+def check_no_response_logged(r: Result, *, upstream_status):
+    """499 says no response was sent; the upstream's own answer is still on record."""
+    line = r.lines[0]
+    assert line["status"] == r.roots[0].attributes["http.response.status_code"] == 499
+    assert line["upstream_status"] == upstream_status and line.get("bytes_out", 0) == 0
+
+
 @pytest.fixture
 def background_runs(monkeypatch):
     """Counts the background tasks that ran to the end."""
@@ -143,20 +150,21 @@ def test_disconnect_before_the_first_byte(drive, background_runs):
     assert r.sent == []                       # nothing reached the client, so the relay never started
     assert len(background_runs) == 1          # and the background task is what finished the request
     check_finished_once(r, charged="estimate")  # no usage seen: the estimate stands
-    assert r.lines[0]["status"] == 200 and r.lines[0]["bytes_out"] == 0
+    check_no_response_logged(r, upstream_status=200)
 
 
 def test_send_error_before_the_first_byte(drive, background_runs):
     r = drive(UpstreamBody(USAGE_EVENT, ends=False), spec="2.4")
     assert r.sent == [] and background_runs == []  # Starlette skips it on this path
     check_finished_once(r, charged="estimate")
+    check_no_response_logged(r, upstream_status=200)
 
 
 @pytest.mark.parametrize("spec", ["2.3", "2.4"])
 def test_upstream_4xx_is_refunded_even_if_the_client_left(drive, spec):
     r = drive(UpstreamBody(b'{"error": "bad temperature"}'), status=400, spec=spec, ctype="application/json")
     check_finished_once(r, charged=0)
-    assert r.lines[0]["status"] == 400
+    check_no_response_logged(r, upstream_status=400)
 
 
 @pytest.mark.parametrize("spec", ["2.3", "2.4"])
@@ -169,6 +177,7 @@ def test_disconnect_mid_stream(drive, spec, inspection):
               leaves="after_first_chunk", inspection=inspection)
     check_finished_once(r, charged="estimate")
     assert r.lines[0]["bytes_out"] > 0
+    assert r.lines[0]["status"] == 200 and "upstream_status" not in r.lines[0]  # the 200 had been sent
 
 
 def test_usage_seen_before_the_client_left_is_charged(drive):
@@ -183,6 +192,14 @@ def test_client_gone_before_an_inspected_answer(drive):
     r = drive(UpstreamBody(json.dumps(answer).encode()), stream=False, inspection={"enabled": True},
               ctype="application/json")
     check_finished_once(r, charged=7)
+    check_no_response_logged(r, upstream_status=200)
+
+
+def test_client_gone_before_an_uninspectable_answer(drive):
+    r = drive(UpstreamBody(b"not json"), stream=False, inspection={"enabled": True}, ctype="application/json")
+    check_finished_once(r, charged="estimate")
+    check_no_response_logged(r, upstream_status=200)
+    assert r.lines[0]["error"] == "output_uninspectable"
 
 
 def test_client_leaves_while_uploading(drive):
@@ -190,7 +207,8 @@ def test_client_leaves_while_uploading(drive):
     assert len(r.lines) == 1 and len(r.roots) == 1
     line = r.lines[0]
     assert line["outcome"] == r.roots[0].attributes["gateway.outcome"] == OUTCOME
-    assert "error" not in line and "status" not in line  # not our error, and no response was sent
+    assert line["status"] == r.roots[0].attributes["http.response.status_code"] == 499  # no response was sent
+    assert "error" not in line and "upstream_status" not in line  # not our error, and nothing was forwarded
     assert "tokens_reserved" not in line and r.settled == []
 
 
@@ -207,8 +225,10 @@ def test_a_finished_response_has_no_outcome(drive, stream, inspection):
     assert r.lines[0]["tokens_charged"] == 7 and r.body.closed
 
 
-def test_real_uvicorn_client_leaves_before_the_first_byte(caplog):
-    """Real sockets: the client closes the connection after the upstream's headers, before any body."""
+@pytest.mark.parametrize("upstream_delay,status", [(0, 200), (0.2, 499)])
+def test_real_uvicorn_client_leaves_before_the_first_byte(caplog, upstream_delay, status):
+    """Real sockets: the client closes the connection before any body arrives. With no delay the response
+    headers (200) are already out; with one, the client leaves before the upstream has even answered."""
     uvicorn = pytest.importorskip("uvicorn")
     caplog.set_level(logging.INFO, logger="gateway.access")
     body = UpstreamBody(ends=False)
@@ -218,6 +238,7 @@ def test_real_uvicorn_client_leaves_before_the_first_byte(caplog):
 
         async def upstream(request):
             reached.set()
+            await asyncio.sleep(upstream_delay)
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
 
         app = create_starlette_app(make_cfg(inspection=OFF), transport=httpx.MockTransport(upstream))
@@ -242,6 +263,6 @@ def test_real_uvicorn_client_leaves_before_the_first_byte(caplog):
 
     asyncio.run(main())
     lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway.access"]
-    assert [(x["status"], x["outcome"], x["bytes_out"]) for x in lines] == [(200, OUTCOME, 0)]
+    assert [(x["status"], x["outcome"], x["bytes_out"]) for x in lines] == [(status, OUTCOME, 0)]
     assert lines[0]["tokens_charged"] == lines[0]["tokens_reserved"]
     assert body.closed
