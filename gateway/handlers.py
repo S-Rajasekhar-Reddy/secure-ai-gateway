@@ -31,10 +31,11 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from .audit import CLIENT_LEFT as _CLIENT_LEFT
 from .audit import AuditLog, config_sha256
 from .audit import unavailable as audit_unavailable
 from .auth import KeyStore
-from .config import GatewayConfig, Route, Tenant
+from .config import GatewayConfig, McpServer, Route, Tenant, Upstream
 from .errors import GatewayError
 from .inspection import inspect_input
 from .output_filter import StreamFilter, inspect_response
@@ -64,8 +65,6 @@ _SSE_EVENT_END = re.compile(rb"(?>\r\n|\r|\n)(?>\r\n|\r|\n)")
 _SETTLE_TIMEOUT_S = 2.0
 # Upper bound on closing an upstream response the gateway no longer needs.
 _CLOSE_TIMEOUT_S = 2.0
-# Access-log `outcome` when the client left before its response had been relayed.
-_CLIENT_LEFT = "client_disconnected"
 # Logged `status` when it left before any response was sent: nginx's "client closed request". Never sent.
 _NO_RESPONSE = 499
 
@@ -86,6 +85,7 @@ class Gateway:
         self.limiter = RateLimiter(cfg, limiter_backend) if limiter_backend is not None else None
         self._transport = transport
         self.clients: dict[str, httpx.AsyncClient] = {}
+        self.mcp_clients: dict[str, httpx.AsyncClient] = {}
 
     async def start(self) -> None:
         self.audit.start()  # first: it refuses to start if the log can't be written (on_write_error: closed)
@@ -93,20 +93,25 @@ class Gateway:
             self._owned_backend = redis_backend_from_config(self.cfg)
             self.limiter = RateLimiter(self.cfg, self._owned_backend)
         for name, up in self.cfg.upstreams.items():
-            headers = {}
-            if up.api_key_env:
-                secret = os.environ.get(up.api_key_env)
-                if not secret:
-                    raise RuntimeError(f"upstream {name!r}: env var {up.api_key_env} is not set")
-                headers["authorization"] = f"Bearer {secret}"
-            self.clients[name] = httpx.AsyncClient(
-                base_url=up.base_url, headers=headers, transport=self._transport,
-                timeout=httpx.Timeout(up.read_timeout_s, connect=up.connect_timeout_s),
-                follow_redirects=False, trust_env=False)
+            self.clients[name] = self._client(f"upstream {name!r}", up, base_url=up.base_url)
+        for name, server in self.cfg.mcp.servers.items():
+            self.mcp_clients[name] = self._client(f"MCP server {name!r}", server)
         self.tracing.start()
 
+    def _client(self, what: str, settings: Upstream | McpServer, base_url: str = "") -> httpx.AsyncClient:
+        headers = {}
+        if settings.api_key_env:
+            secret = os.environ.get(settings.api_key_env)
+            if not secret:
+                raise RuntimeError(f"{what}: env var {settings.api_key_env} is not set")
+            headers["authorization"] = f"Bearer {secret}"
+        return httpx.AsyncClient(
+            base_url=base_url, headers=headers, transport=self._transport,
+            timeout=httpx.Timeout(settings.read_timeout_s, connect=settings.connect_timeout_s),
+            follow_redirects=False, trust_env=False)
+
     async def stop(self) -> None:
-        for c in self.clients.values():
+        for c in (*self.clients.values(), *self.mcp_clients.values()):
             await c.aclose()
         if self._owned_backend is not None:
             await self._owned_backend.aclose()
@@ -141,7 +146,7 @@ def _access_log(**fields) -> None:
     log.info(json.dumps(fields, separators=(",", ":")))
 
 
-async def _read_json_body(request: Request, limit: int) -> dict:
+async def _read_body(request: Request, limit: int) -> bytearray:
     ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if ctype != "application/json":
         raise GatewayError(415, "unsupported_media_type", "Content-Type must be application/json.")
@@ -153,6 +158,11 @@ async def _read_json_body(request: Request, limit: int) -> dict:
         buf += chunk
         if len(buf) > limit:
             raise GatewayError(413, "body_too_large", f"Request body exceeds {limit} bytes.")
+    return buf
+
+
+async def _read_json_body(request: Request, limit: int) -> dict:
+    buf = await _read_body(request, limit)
     try:
         body = json.loads(buf)
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -688,11 +698,3 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
         return refusal.response(rid)  # an answer that can't be recorded isn't given
     headers["content-type"] = "application/json"
     return Response(payload, status_code=200, headers=headers)
-
-
-ROUTES = [
-    ("/healthz", healthz, ["GET"]),
-    ("/v1/models", list_models, ["GET"]),
-    ("/v1/chat/completions", proxy_completion, ["POST"]),
-    ("/v1/completions", proxy_completion, ["POST"]),
-]

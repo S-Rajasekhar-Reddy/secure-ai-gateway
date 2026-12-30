@@ -55,6 +55,17 @@ inspection:
 #   checkpoint_otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318   # base URL, no /v1/logs
 #   checkpoint_every: 100            # events between checkpoints
 
+# MCP proxy (phase 6): POST /mcp/<server name>, MCP 2026-07-28 only. Clients use their gateway key. Not deployed or
+# tested against a real MCP server yet.
+# mcp:
+#   allowed_origins: []              # browser origins that may call it, exact match; empty = none
+#   servers:
+#     demo-tools:
+#       url: http://mcp-demo.default.svc.cluster.local:8000/mcp   # the server's full endpoint
+#       api_key_env: MCP_DEMO_KEY    # optional: env var with the server's own credential (sent as Bearer)
+#       connect_timeout_s: 5
+#       read_timeout_s: 300          # longest silence, also within a stream
+
 upstreams:
   p1-vllm:
     base_url: http://vllm.default.svc.cluster.local:8000   # from outside k3s: http://localhost:8000 via port-forward
@@ -79,3 +90,7 @@ tenants:
     # inspection:              # optional; overrides the gateway's policy category by category
     #   input: {pii: flag}
     #   output: {secrets: block}
+    # mcp:                     # MCP servers this tenant may use; not listed = no access
+    #   demo-tools:
+    #     methods: [server/discover, tools/list]   # this is the default. Adding tools/call allows EVERY tool on
+    #                                              # the server: there are no per-tool rules yet.

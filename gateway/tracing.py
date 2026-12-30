@@ -54,6 +54,8 @@ _REQUEST_ATTRIBUTES = {
     "path": "http.route",
     "tenant": "gateway.tenant",
     "model": "gen_ai.request.model",
+    "server": "gateway.mcp.server",
+    "method": "mcp.method.name",
     "stream": "gateway.stream",
     "status": "http.response.status_code",
     "error": "error.type",

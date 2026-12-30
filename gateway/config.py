@@ -14,6 +14,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+_MCP_SERVER_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+_ORIGIN = re.compile(r"https?://[a-z0-9.\-\[\]:]+")
 
 
 class _Strict(BaseModel):
@@ -103,6 +105,57 @@ class TenantInspection(_Strict):
     output: DirectionPolicy = DirectionPolicy()
 
 
+# Every client request of MCP 2026-07-28. A method outside this list can't be allowed: the gateway wouldn't
+# know which body field its Mcp-Name header has to match.
+McpMethod = Literal["server/discover", "tools/list", "tools/call", "prompts/list", "prompts/get", "resources/list",
+                    "resources/read", "resources/templates/list", "completion/complete", "subscriptions/listen"]
+
+
+class McpServer(_Strict):
+    url: str  # the server's full MCP endpoint, e.g. http://tools:8000/mcp
+    # Name of an env var holding the server's own credential, sent as a Bearer token.
+    api_key_env: str | None = None
+    connect_timeout_s: float = Field(default=5.0, gt=0)
+    read_timeout_s: float = Field(default=300.0, gt=0)  # the longest silence, also within an SSE stream
+
+    @field_validator("url")
+    @classmethod
+    def _http(cls, v: str) -> str:
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("url must start with http:// or https://")
+        return v
+
+
+class McpSettings(_Strict):
+    servers: dict[str, McpServer] = {}
+    # Browser origins that may call /mcp, compared exactly. A request with any other Origin gets a 403;
+    # one without the header (anything that isn't a browser) is not affected.
+    allowed_origins: list[str] = []
+
+    @field_validator("servers")
+    @classmethod
+    def _names(cls, v: dict[str, McpServer]) -> dict[str, McpServer]:
+        for name in v:
+            if not _MCP_SERVER_NAME.fullmatch(name):
+                raise ValueError(f"MCP server name {name!r} must be lowercase letters, digits and dashes (it is in the URL)")
+        return v
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _origins(cls, v: list[str]) -> list[str]:
+        for o in v:
+            if not _ORIGIN.fullmatch(o):
+                raise ValueError(f"allowed_origins: {o!r} is not an origin like https://app.example.com (no path, "
+                                 "no wildcard, lowercase)")
+        return v
+
+
+class McpAccess(_Strict):
+    """What a tenant may do on one MCP server. tools/call is not in the defaults: there are no per-tool rules
+    yet, so allowing it allows every tool on the server."""
+    methods: list[McpMethod] = Field(default=["server/discover", "tools/list"], min_length=1)
+
+
 class Tenant(_Strict):
     name: str
     key_sha256: list[str] = Field(min_length=1)
@@ -111,6 +164,8 @@ class Tenant(_Strict):
     limits: Limits | None = None
     # Overrides the gateway's inspection policy category by category.
     inspection: TenantInspection | None = None
+    # MCP servers this tenant may use, by name. Not listed = no access.
+    mcp: dict[str, McpAccess] = {}
 
     @field_validator("key_sha256")
     @classmethod
@@ -184,6 +239,7 @@ class GatewayConfig(_Strict):
     inspection: InspectionSettings = InspectionSettings()
     tracing: TracingSettings = TracingSettings()
     audit: AuditSettings = AuditSettings()
+    mcp: McpSettings = McpSettings()
     upstreams: dict[str, Upstream]
     models: dict[str, Route]
     tenants: list[Tenant]
@@ -227,6 +283,9 @@ class GatewayConfig(_Strict):
             for m in t.models:
                 if m not in self.models:
                     raise ValueError(f"tenant {t.name!r} allows unknown model {m!r}")
+            for s in t.mcp:
+                if s not in self.mcp.servers:
+                    raise ValueError(f"tenant {t.name!r} allows unknown MCP server {s!r}")
             for h in t.key_sha256:
                 if h in seen_keys:
                     raise ValueError(f"key hash used by more than one tenant ({t.name!r})")

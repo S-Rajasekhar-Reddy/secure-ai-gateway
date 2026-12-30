@@ -38,6 +38,8 @@ config:
   # Tamper-evident audit log. Off until `directory` is set (see config/gateway.example.yaml); the chart
   # mounts a volume there (see `audit` below).
   audit: {}
+  # MCP servers behind POST /mcp/<name> (see config/gateway.example.yaml). Each tenant also needs an `mcp` entry.
+  mcp: {}
   upstreams: {}
   models: {}
   tenants: []
@@ -54,7 +56,7 @@ audit:
     size: 1Gi
 
 # Upstream credentials (e.g. vLLM --api-key) from existing Secrets, exposed as env vars that
-# config.upstreams.<name>.api_key_env names.
+# config.upstreams.<name>.api_key_env and config.mcp.servers.<name>.api_key_env name.
 #   - {env: VLLM_API_KEY, secretName: vllm-api-key, key: key}
 upstreamSecrets: []
 

@@ -1,0 +1,386 @@
+"""MCP proxy: POST /mcp/{server} in front of configured MCP servers (docs/design.md, phase 6).
+
+Speaks MCP 2026-07-28 over Streamable HTTP only: no sessions, one JSON-RPC request per POST. Request path:
+    request id -> Origin -> HTTP method -> API key -> requests/min (shared with chat)
+    -> server allowed for tenant? -> content type + size limit -> parse JSON -> one JSON-RPC request
+    -> protocol version -> headers match the body -> method allowed for tenant?
+    -> forward a re-serialized body, with the MCP headers rebuilt from it
+    -> relay the response (JSON or SSE) unchanged
+
+MCP repeats the version, method and tool name in headers so that proxies can act on them. A server that trusts
+the body while a proxy trusts the headers can be tricked, so the two must agree here, and what is sent on is
+derived from the body alone.
+
+Every refusal is an `mcp.denied` audit event with one of the reasons below (a bad key and a rate limit keep their
+own events, auth.denied and ratelimit.denied); every request ends in `request.completed`. Tool names, arguments
+and results are not logged or audited.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import re
+import time
+from collections.abc import AsyncIterator
+from contextlib import suppress
+from typing import get_args
+
+import anyio
+import httpx
+from opentelemetry.trace import Span, SpanKind
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import Response
+
+from .audit import CLIENT_LEFT
+from .config import McpMethod, Tenant
+from .errors import GatewayError, RpcError
+from .handlers import (_CLOSE_TIMEOUT_S, _HIDE_UPSTREAM_STATUS, _NO_RESPONSE, Gateway, _finish, _read_body,
+                       _RelayedResponse, _request_ids, errlog)
+from .tracing import RequestTrace, upstream_failed
+
+PROTOCOL_VERSION = "2026-07-28"
+METHODS = frozenset(get_args(McpMethod))
+# The body field (in `params`) that Mcp-Name repeats, for the methods that have one.
+_NAME_FIELD = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+
+# Reasons in mcp.denied audit events.
+ORIGIN = "origin"
+UNKNOWN_SERVER = "unknown_server"
+VERSION = "version"
+HEADER_MISMATCH = "header_mismatch"
+METHOD_DENIED = "method_denied"
+BAD_REQUEST = "bad_request"
+
+# JSON-RPC and MCP error codes.
+_PARSE_ERROR = -32700
+_INVALID_REQUEST = -32600
+_METHOD_NOT_FOUND = -32601
+_INVALID_PARAMS = -32602
+_HEADER_MISMATCH = -32020
+_UNSUPPORTED_VERSION = -32022
+
+_PASS_BACK = ("content-type", "cache-control", "x-accel-buffering")
+_B64_PREFIX, _B64_SUFFIX = "=?base64?", "?="
+# A header value that needs no encoding: printable ASCII without a space at either end.
+_PLAIN_VALUE = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?")
+_UPSTREAM_ERRORS = frozenset({"upstream_timeout", "upstream_unavailable", "upstream_error"})
+
+
+# ---------------------------------------------------------------- header values
+
+def decode_header_value(value: str) -> str | None:
+    """The text a header value stands for: itself, or the content of `=?base64?...?=`. None if it is malformed:
+    not printable ASCII, or not the one correct base64 form of a UTF-8 text."""
+    if value.startswith(_B64_PREFIX) and value.endswith(_B64_SUFFIX):
+        encoded = value[len(_B64_PREFIX):-len(_B64_SUFFIX)]
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            # Python's decoder ignores stray bits and some extra padding; encoding again shows them up.
+            return raw.decode() if raw and base64.b64encode(raw).decode() == encoded else None
+        except (binascii.Error, ValueError):
+            return None
+    return value if _PLAIN_VALUE.fullmatch(value) else None
+
+
+def encode_header_value(text: str) -> str:
+    looks_encoded = text.startswith(_B64_PREFIX) and text.endswith(_B64_SUFFIX)
+    if _PLAIN_VALUE.fullmatch(text) and not looks_encoded:
+        return text
+    return f"{_B64_PREFIX}{base64.b64encode(text.encode()).decode()}{_B64_SUFFIX}"
+
+
+# ---------------------------------------------------------------- checks
+
+def _check_origin(gw: Gateway, request: Request) -> None:
+    origins = request.headers.getlist("origin")
+    if origins and (len(origins) > 1 or origins[0] not in gw.cfg.mcp.allowed_origins):
+        raise GatewayError(403, "origin_not_allowed", "This Origin may not call the MCP endpoint.", denial=ORIGIN)
+
+
+def _field(obj: dict, key: str, rpc_id: str | int) -> object:
+    """obj[key], refusing a second spelling that differs only in case: some JSON parsers (Go's encoding/json)
+    match names case-insensitively, so the server could read a value that wasn't checked."""
+    if any(k != key and k.casefold() == key.casefold() for k in obj):
+        raise RpcError(400, "invalid_params", _INVALID_PARAMS, f"More than one spelling of {key!r}.",
+                       denial=BAD_REQUEST, rpc_id=rpc_id)
+    return obj.get(key)
+
+
+def _parse_request(buf: bytearray) -> dict:
+    """The body as one JSON-RPC request with a method, an id and an object (or nothing) as params."""
+    try:
+        body = json.loads(buf)
+    except (ValueError, RecursionError):  # also bad UTF-8, too many digits, too deeply nested
+        raise RpcError(400, "invalid_json", _PARSE_ERROR, "Request body is not valid JSON.",
+                       denial=BAD_REQUEST) from None
+
+    def invalid(message: str, rpc_id=None) -> RpcError:
+        return RpcError(400, "invalid_request", _INVALID_REQUEST, message, denial=BAD_REQUEST, rpc_id=rpc_id)
+
+    if not isinstance(body, dict):
+        raise invalid("The body must be one JSON-RPC request; batches are not supported.")
+    rpc_id = body.get("id")
+    if isinstance(rpc_id, bool) or not isinstance(rpc_id, (str, int)):
+        raise invalid("The body must be a JSON-RPC request with a string or integer id; "
+                      "notifications and responses are not accepted.")
+    if isinstance(rpc_id, str) and not _is_unicode(rpc_id):
+        raise invalid("The id is not valid Unicode.")
+    if set(body) - {"jsonrpc", "id", "method", "params"}:
+        raise invalid("A JSON-RPC request has only jsonrpc, id, method and params.", rpc_id)
+    if body.get("jsonrpc") != "2.0" or not isinstance(body.get("method"), str):
+        raise invalid("The body must be a JSON-RPC 2.0 request with a method.", rpc_id)
+    if not isinstance(body.get("params", {}), dict):
+        raise invalid("params must be an object.", rpc_id)
+    return body
+
+
+def _is_unicode(text: str) -> bool:
+    try:
+        text.encode()
+        return True
+    except UnicodeEncodeError:  # a lone surrogate, written as \ud800 in JSON
+        return False
+
+
+def _check_version_header(request: Request, rpc_id: str | int) -> None:
+    sent = request.headers.getlist("mcp-protocol-version")
+    if not sent:
+        # What a client of an older revision gets for `initialize`, which has no version header.
+        raise RpcError(400, "header_mismatch", _HEADER_MISMATCH,
+                       f"Missing MCP-Protocol-Version header. This server supports only {PROTOCOL_VERSION}.",
+                       denial=HEADER_MISMATCH, rpc_id=rpc_id, data={"supported": [PROTOCOL_VERSION]})
+    if len(sent) > 1:
+        raise _mismatch("MCP-Protocol-Version is sent more than once.", rpc_id)
+    if sent[0] != PROTOCOL_VERSION:
+        raise RpcError(400, "unsupported_protocol_version", _UNSUPPORTED_VERSION, "Unsupported protocol version",
+                       denial=VERSION, rpc_id=rpc_id,
+                       data={"supported": [PROTOCOL_VERSION], "requested": sent[0][:64]})
+
+
+def _mismatch(message: str, rpc_id: str | int) -> RpcError:
+    return RpcError(400, "header_mismatch", _HEADER_MISMATCH, f"Header mismatch: {message}",
+                    denial=HEADER_MISMATCH, rpc_id=rpc_id)
+
+
+def _check_headers(request: Request, body: dict) -> dict[str, str]:
+    """The header-body check. Returns the MCP headers for the upstream, built from the body."""
+    rpc_id, method, params = body["id"], body["method"], body.get("params", {})
+
+    def one(name: str) -> str:
+        values = request.headers.getlist(name)
+        if len(values) != 1:
+            raise _mismatch(f"{name} is {'sent more than once' if values else 'missing'}.", rpc_id)
+        return values[0]
+
+    def required(value: object, where: str) -> str:
+        if not isinstance(value, str) or not value:
+            raise RpcError(400, "invalid_params", _INVALID_PARAMS, f"{where} must be a non-empty string.",
+                           denial=BAD_REQUEST, rpc_id=rpc_id)
+        return value
+
+    meta = _field(params, "_meta", rpc_id)
+    version = required(_field(meta, _VERSION_KEY, rpc_id) if isinstance(meta, dict) else None,
+                       f"params._meta[{_VERSION_KEY!r}]")
+    if version != PROTOCOL_VERSION:  # the header is known to say PROTOCOL_VERSION
+        raise _mismatch("MCP-Protocol-Version does not match the version in the body.", rpc_id)
+    # Values are never quoted in the messages: a tool name is the caller's text.
+    if one("Mcp-Method") != method:
+        raise _mismatch("Mcp-Method does not match the method in the body.", rpc_id)
+    headers = {"mcp-protocol-version": PROTOCOL_VERSION, "mcp-method": method}
+    if field := _NAME_FIELD.get(method):
+        name = required(_field(params, field, rpc_id), f"params.{field}")
+        if decode_header_value(one("Mcp-Name")) != name:
+            raise _mismatch(f"Mcp-Name does not match params.{field}.", rpc_id)
+        headers["mcp-name"] = encode_header_value(name)
+    return headers
+
+
+def _serialize(body: dict) -> bytes:
+    try:
+        return json.dumps(body, allow_nan=False).encode()
+    except (ValueError, RecursionError):  # NaN, Infinity or 1e999: not JSON, and parsers differ on them
+        raise RpcError(400, "invalid_json", _PARSE_ERROR, "Request body is not valid JSON.",
+                       denial=BAD_REQUEST, rpc_id=body["id"]) from None
+
+
+# ---------------------------------------------------------------- handler
+
+async def proxy_mcp(request: Request) -> Response:
+    rid, client_rid = _request_ids(request)
+    fields: dict = {"request_id": rid}
+    if client_rid:
+        fields["client_request_id"] = client_rid
+    fields["path"] = "/mcp/{server}"  # the template: the caller chose the rest
+    gw: Gateway = request.app.state.gw
+    trace = gw.tracing.request(request.headers)
+    if trace.trace_id:
+        fields["trace_id"] = trace.trace_id
+    try:
+        response = await _proxy(request, rid, fields, trace)
+    except ClientDisconnect:
+        # The client left while sending its request; nothing was forwarded.
+        fields.update(status=_NO_RESPONSE, outcome=CLIENT_LEFT)
+        _finish(gw, trace, fields, sent=True)
+        response = Response(status_code=400)
+    except Exception:
+        errlog.exception("unhandled error (request_id=%s)", rid)
+        fields.update(status=500, error="internal_error", outcome="error")
+        e = _finish(gw, trace, fields) or GatewayError(500, "internal_error", "Internal gateway error.")
+        response = e.response(rid)
+    if trace.trace_id:
+        response.headers["x-trace-id"] = trace.trace_id
+    return response
+
+
+async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Request,
+                        fields: dict) -> tuple[bytes, dict[str, str]]:
+    """The body to forward and its MCP headers, after every check on the request itself."""
+    try:
+        buf = await _read_body(request, gw.cfg.max_body_bytes)
+    except GatewayError as e:  # 413 or 415
+        e.denial = BAD_REQUEST
+        raise
+    body = _parse_request(buf)
+    method = body["method"]
+    if method in METHODS:
+        fields["method"] = method
+    _check_version_header(request, body["id"])
+    headers = _check_headers(request, body)
+    if method not in tenant.mcp[server].methods:
+        # The same answer as for a method that doesn't exist.
+        raise RpcError(404, "method_not_allowed", _METHOD_NOT_FOUND, "Method not found", denial=METHOD_DENIED,
+                       rpc_id=body["id"])
+    return _serialize(body), headers
+
+
+async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) -> Response:
+    gw: Gateway = request.app.state.gw
+    server = request.path_params["server"]
+    if server in gw.cfg.mcp.servers:  # a name the caller made up is not recorded
+        fields["server"] = server
+    t0 = time.perf_counter()
+    rl_headers: dict[str, str] = {}
+
+    def elapsed_ms() -> float:
+        return round((time.perf_counter() - t0) * 1000, 1)
+
+    try:
+        _check_origin(gw, request)  # before anything else: it protects against web pages, whatever they send
+        if request.method != "POST":
+            raise GatewayError(405, "http_method_not_allowed", "The MCP endpoint accepts only POST.",
+                               headers={"allow": "POST"}, denial=BAD_REQUEST)
+        gw.audit.require()
+        with trace.span("auth"):
+            tenant = gw.keys.authenticate(request.headers.get("authorization"))
+        fields["tenant"] = tenant.name
+        with trace.span("ratelimit.requests"):
+            rl_headers.update(await gw.limiter.check_requests(tenant.name))
+        with trace.span("mcp.check"):
+            # The same 404 for "doesn't exist" and "not yours", as for models.
+            if server not in tenant.mcp:
+                raise GatewayError(404, "mcp_server_not_found",
+                                   "This MCP server does not exist or is not available to this key.",
+                                   denial=UNKNOWN_SERVER)
+            payload, mcp_headers = await _checked_body(gw, tenant, server, request, fields)
+        up_span = trace.open("upstream", SpanKind.CLIENT)
+        up_span.set_attribute("gateway.upstream", server)
+        try:
+            upstream = await _send(gw, server, payload, mcp_headers, request, rid, trace, up_span)
+        except GatewayError as e:
+            upstream_failed(up_span, e.code)
+            trace.close(up_span)
+            raise
+    except GatewayError as e:
+        audited = gw.audit.refused(e, fields)
+        fields.update(e.log_fields)
+        fields.update(status=e.status, error=e.code, latency_ms=elapsed_ms(),
+                      outcome="upstream_failed" if e.code in _UPSTREAM_ERRORS else "refused")
+        e = _finish(gw, trace, fields, audited=audited) or e
+        if e.status != 429:
+            e.headers = {**rl_headers, **e.headers}
+        return e.response(rid)
+    return _relay(gw, trace, up_span, upstream, rid, fields, rl_headers, elapsed_ms)
+
+
+async def _send(gw: Gateway, server: str, payload: bytes, mcp_headers: dict[str, str], request: Request, rid: str,
+                trace: RequestTrace, up_span: Span) -> httpx.Response:
+    """Forward the request; returns once the response headers are in. Raises GatewayError if the server can't be
+    reached or its answer must not be passed on."""
+    headers = {**mcp_headers, "content-type": "application/json", "accept-encoding": "identity",
+               "x-request-id": rid, **trace.headers_for(up_span)}
+    # As sent, in bytes: Mcp-Param-* repeat tool arguments, and only the server knows which, so it checks them.
+    passed = [(k, v) for k, v in request.headers.raw if k == b"accept" or k.startswith(b"mcp-param-")]
+    client = gw.mcp_clients[server]
+    upstream_req = client.build_request("POST", gw.cfg.mcp.servers[server].url, content=payload,
+                                        headers=[*((k.encode(), v.encode()) for k, v in headers.items()), *passed])
+    try:
+        upstream = await client.send(upstream_req, stream=True)
+    except httpx.TimeoutException:
+        raise GatewayError(504, "upstream_timeout", "The MCP server timed out.") from None
+    except httpx.TransportError:
+        raise GatewayError(502, "upstream_unavailable", "The MCP server is unavailable.") from None
+    status = upstream.status_code
+    up_span.set_attribute("http.response.status_code", status)
+    ctype = upstream.headers.get("content-type", "").split(";")[0].strip().lower()
+    expected = ("application/json", "text/event-stream") if status == 200 else ("application/json",)
+    if not (status == 200 or 400 <= status < 500) or status in _HIDE_UPSTREAM_STATUS or ctype not in expected:
+        await upstream.aclose()
+        raise GatewayError(502, "upstream_error", "The MCP server returned an error.",
+                           log_fields={"upstream_status": status})
+    if status >= 400:
+        upstream_failed(up_span, str(status))
+    return upstream
+
+
+def _relay(gw: Gateway, trace: RequestTrace, up_span: Span, upstream: httpx.Response, rid: str, fields: dict,
+           rl_headers: dict[str, str], elapsed_ms) -> Response:
+    """Pass the response on as it arrives, byte for byte. For SSE a client that leaves cancels the request
+    (MCP's rule), which closing the upstream tells the server."""
+    status = upstream.status_code
+    stream = upstream.headers.get("content-type", "").lower().startswith("text/event-stream")
+    fields.update(status=status, stream=stream, upstream_ttfb_ms=elapsed_ms(), outcome="relayed")
+    headers = {k: v for k in _PASS_BACK if (v := upstream.headers.get(k))}
+    headers.update(rl_headers)
+    headers["x-request-id"] = rid
+    sent = 0
+    relayed = finishing = unsent = False
+
+    def client_left(started: bool) -> None:
+        nonlocal unsent
+        if relayed:  # http.disconnect also arrives after a complete response
+            return
+        fields["outcome"] = CLIENT_LEFT
+        if not started:
+            unsent = True
+            fields.update(status=_NO_RESPONSE, upstream_status=status)
+
+    async def finish() -> None:
+        """Runs once, shielded from cancellation, however the response ends (see _RelayedResponse)."""
+        nonlocal finishing
+        if finishing:
+            return
+        finishing = True
+        with anyio.CancelScope(shield=True):
+            trace.close(up_span)
+            fields.update(bytes_out=0 if unsent else sent, latency_ms=elapsed_ms())
+            _finish(gw, trace, fields, sent=True)
+            with anyio.move_on_after(_CLOSE_TIMEOUT_S), suppress(httpx.HTTPError):
+                await upstream.aclose()
+
+    async def relay() -> AsyncIterator[bytes]:
+        nonlocal sent, relayed
+        try:
+            async for chunk in upstream.aiter_bytes():
+                sent += len(chunk)
+                yield chunk
+            relayed = True
+        except httpx.HTTPError as e:
+            # The status is already sent; record the failure and end the stream.
+            fields.update(error=f"upstream_stream_{type(e).__name__}", outcome="upstream_failed")
+            upstream_failed(up_span, type(e).__name__)
+        finally:
+            await finish()
+
+    return _RelayedResponse(relay(), finish, client_left, status_code=status, headers=headers)

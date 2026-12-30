@@ -10,8 +10,9 @@ import httpx
 from fastapi import FastAPI
 
 from .config import GatewayConfig, load_config
-from .handlers import ROUTES, Gateway, lifespan_for
+from .handlers import Gateway, lifespan_for
 from .ratelimit import Backend
+from .routes import ROUTES
 
 
 def create_app(cfg: GatewayConfig | None = None, transport: httpx.AsyncBaseTransport | None = None,

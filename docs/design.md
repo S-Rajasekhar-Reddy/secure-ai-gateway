@@ -3,8 +3,8 @@
 Status: 30 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
 image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of requests and of model
 output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 design (traces,
-audit log, MCP permission policies) agreed 28 Dec; gateway tracing and audit log built 30 Dec, MCP not
-built yet.
+audit log, MCP permission policies) agreed 28 Dec; gateway tracing, the audit log and the core of
+the MCP proxy (methods per tenant) built 30 Dec; per-tool rules not built yet, and the proxy is not deployed yet.
 
 ## Problem
 
@@ -112,7 +112,9 @@ doesn't stop the model: it waits for the answer, charges its real usage and reco
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Per-IP limits at the ingress; `on_write_error: open` | Open: ingress limits off by default, no rotation |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
-| Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 (designed) |
+| Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP permission policies per server, method and tool | v0.1 models; MCP servers and methods built in Phase 6, tools designed |
+| Tampering | MCP headers that name one tool while the body calls another | Headers must match the body; the ones sent on are rebuilt from the body | Phase 6 |
+| Spoofing | A web page in a user's browser calling the MCP endpoint (DNS rebinding) | `Origin` checked before anything else, against a list that is empty by default | Phase 6 |
 | Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring and P1's load Jobs) reaches vLLM | Chart option; on for local k3s |
 | Elevation of privilege | Compromised gateway pod used against the cluster | Non-root, read-only root FS, all capabilities dropped, no service-account token; Redis reachable only from gateway pods | Phase 4 chart |
 
@@ -146,7 +148,11 @@ hashes per tenant, and multi-region.
 | Audit write failure fails closed (503), configurable | A security gateway that silently stops auditing is worse than one that stops serving | An audit-volume problem becomes an outage unless switched to `open` |
 | MCP 2026-07-28 only | Stateless (any replica), header mirroring built for gateways, current SDKs speak it | Older session-based clients are refused until a compatibility layer is built |
 | MCP header–body mismatch → 400 `-32020` | Same parser-differential class as duplicate JSON keys | Strict clients only; matches the spec's server rule |
+| Missing MCP version header → `-32020`, not `-32022` | The spec's rule for a server without support for older clients; the error names 2026-07-28 | An older client's `initialize` gets a header error instead of a version error |
+| MCP `Origin` checked before the API key | DNS-rebinding protection has to hold for every request, whoever sends it | Refused origins have no tenant in the audit log |
 | MCP default-deny on methods and tools | A new upstream tool shouldn't become available to every tenant automatically | Each tool must be listed per tenant (prefix patterns keep it short) |
+| `tools/call` not in the default methods until tool rules exist | Without them it would open every tool on the server | One more line per tenant that needs it |
+| Denied MCP method → 404 `-32601` | The spec's answer for a method that doesn't exist, so callers can't tell the two apart | Less helpful to someone whose config is wrong (the audit log has the reason) |
 | Denied tool call = JSON-RPC error inside HTTP 200 | MCP clients show it as a tool error the agent can handle | Not visible as an HTTP error code in plain access logs (the audit log has it) |
 
 ## Phase 5 design: content inspection (agreed 20 Dec; secrets/PII on input and output built 20 Dec)
@@ -260,7 +266,7 @@ results table.
 - Reported per type: precision, recall, false-positive rate; plus detector time per request (p50/p99).
   End-to-end latency against direct-to-vLLM stays in phase 7.
 
-## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; tracing and audit log built 30 Dec, MCP not yet)
+## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; tracing, audit log and MCP proxy core built 30 Dec, tool rules not yet)
 
 **Done when (from the plan, made measurable):**
 1. One request is traceable end to end: a single trace in Tempo shows the gateway's steps and vLLM's own
@@ -301,18 +307,25 @@ results table.
   export gets 2 s and shutdown waits at most 3 s for the last spans (the SDK alone would wait up to 30 s).
 - **Off by default in code, on in values-local.** No OTLP endpoint configured means a no-op tracer.
 
-### 2. Audit log (tamper-evident) (built 30 Dec, except the MCP events)
+### 2. Audit log (tamper-evident) (built 30 Dec, except the MCP tool events)
 
 - **What it records:** security decisions and outcomes, not content. Every request to `/v1/models` and the
   completion endpoints ends in one `request.completed` event (the facts of its access-log line). Before it comes one
   event per decision: `auth.denied`, `model.denied`, `ratelimit.denied`, `inspection.input` and
   `inspection.output` (block, redact or flag), `injection.input` (flag or block), `upstream.failed`. Other
-  refusals (bad JSON, `max_tokens` too large) are only in `request.completed`. The MCP events (method denied,
-  tool hidden, tool call allowed or denied) come with the proxy in sessions 4 and 5.
+  refusals (bad JSON, `max_tokens` too large) are only in `request.completed`.
+- **MCP requests** also end in one `request.completed`, with `server`, `method` and `outcome` (`relayed`, `refused`,
+  `upstream_failed`, `client_disconnected` or `error`). Every refusal has a denial event before it: `auth.denied`
+  and `ratelimit.denied` as for chat, and `mcp.denied` for the rest, with `reason` one of `origin`,
+  `unknown_server`, `version`, `header_mismatch`, `method_denied` or `bad_request` (not POST, wrong media type, too
+  large, not one valid JSON-RPC request) and the exact code in `error`. The tool events (hidden, allowed, denied)
+  come in session 5.
 - **Schema v1 (JSON lines):** `v`, `seq`, `ts`, `instance`, `event`, `prev`, `hash` on every line; `request_id`,
   `trace_id`, `tenant`, `model`, `decision`, `reason` where they apply; and event-specific fields (finding
   counts, injection score and rule names, status, tokens, timings). No prompt text, tool arguments or results,
-  matched values or keys. A model name that isn't the tenant's is not recorded, because the caller made it up.
+  matched values or keys. A model name that isn't the tenant's is not recorded, because the caller made it up;
+  nor is an MCP server that isn't configured or a method that isn't one of MCP's. A configured server the
+  tenant may not use is recorded.
 - **Hash chain:** each line carries `prev` (hash of the previous line) and `hash` = SHA-256 of the
   canonical JSON of the line without `hash`. Editing, deleting or reordering any line breaks the chain there.
 - **One file per gateway start, one chain per file.** The first line is `chain.start`: a random chain id, the
@@ -353,43 +366,69 @@ results table.
   them fill the chart's 1 GiB volume, and in `closed` mode a full volume means 503 for everyone. Per-IP limits at the
   ingress slow this down; they are off by default.
 
-### 3. MCP proxy with permission policies
+### 3. MCP proxy with permission policies (core built 30 Dec; tool rules in session 5; not deployed yet)
 
 - **What it is:** the gateway exposes `POST /mcp/{server}` in front of configured upstream MCP servers.
   Clients use the gateway URL and their gateway API key; the upstream's own credential (if any) comes
   from an env var, as with vLLM. One tenant key works for chat and MCP.
 - **Protocol: MCP 2026-07-28 only (Streamable HTTP, stateless).** It has no sessions, so any replica can
   serve any request, and it mirrors the method and tool name into headers (`MCP-Protocol-Version`,
-  `Mcp-Method`, `Mcp-Name`). Older revisions (`2025-11-25` and earlier, with `initialize` and
-  `Mcp-Session-Id`) get `400` with `UnsupportedProtocolVersionError` listing `2026-07-28`; GET and DELETE
-  get `405`. Support for the older session-based revisions is out of scope for phase 6.
-- **Request path:**
-  1. Request id; authenticate the key (401); requests per minute (429), shared with chat.
-  2. `Origin` check: if present and not in the allow-list, 403 (the spec requires servers to validate it).
-  3. Body limit, JSON parse; one JSON-RPC request per POST (batches and client-sent responses refused).
-  4. **Header–body check:** `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must be present and match
-     the body (decoding the `=?base64?…?=` form), else 400 with JSON-RPC `-32020 HeaderMismatch`. This is
-     the MCP version of the parser-differential problem the chat path solves by re-serializing.
-  5. **Policy:** per tenant, per server: allowed methods (default: `server/discover`, `tools/list`,
-     `tools/call`, `ping`; everything else denied, including `subscriptions/listen`, resources and
-     prompts until a tenant is given them) and allowed tools (exact names or `prefix*`, plus an explicit
-     deny list that wins). Unknown server: 404, same as a server the tenant can't use.
-  6. Forward a re-serialized body with fresh headers, adding trace context to the upstream request both
-     as `traceparent` and in `params._meta` (the 2026-07-28 convention). `Mcp-Param-*` headers are passed
-     through unchanged; the upstream validates them against the body.
-  7. Response: JSON or SSE, streamed back. `tools/list` results are filtered to the tools the tenant may
-     use (hidden tools are counted in the audit event, not named to the client). `tools/call` outcome
-     (`isError` true/false) goes into the audit event; result content is not inspected or logged.
-- **Denied tool call response:** HTTP 200 with a JSON-RPC error (code `-32003`, message
-  `tool not permitted`), so standard MCP clients surface it as a normal tool error instead of a transport
-  failure. (The exact code is checked against the Python and TypeScript SDKs' own codes in session 5 so
-  it can't be mistaken for one of theirs.) The audit event records the tenant, server, tool name and the rule that denied it.
+  `Mcp-Method`, `Mcp-Name`). Support for the older session-based revisions is out of scope for phase 6.
+- **Request path** (`gateway/mcp.py`):
+  1. Request id. **`Origin` check, before anything else:** if present and not in `mcp.allowed_origins`, 403. It
+     applies to every HTTP method, with or without a key. Anything but POST then gets `405`.
+  2. Authenticate the key (401); requests per minute (429), shared with chat.
+  3. Unknown server: 404, same as a server the tenant can't use.
+  4. Content type (415), body limit (413), JSON parse (`-32700`); then exactly one JSON-RPC request with a string or
+     integer id (`-32600`). Batches, notifications, client-sent responses and unknown top-level keys are refused.
+  5. **Version:** another version in the header gets 400 `-32022 UnsupportedProtocolVersion`. A missing header gets
+     400 `-32020`, as the spec requires of a server without support for older clients; this is what an older
+     client's `initialize` gets. Both errors list `2026-07-28` as supported.
+  6. **Header–body check:** `MCP-Protocol-Version`, `Mcp-Method` and, for the methods that have one, `Mcp-Name` must
+     each be present once and match the body, else 400 `-32020 HeaderMismatch`. `Mcp-Name` repeats `params.name`
+     (`tools/call`, `prompts/get`) or `params.uri` (`resources/read`); its `=?base64?…?=` form is decoded, and only
+     the one correct encoding of a UTF-8 text is accepted. This is the MCP version of the parser-differential
+     problem the chat path solves by re-serializing.
+  7. **Policy:** per tenant, per server, the allowed methods. Default: `server/discover` and `tools/list`. The others
+     must be listed, `tools/call` too for as long as there are no tool rules, because it opens every tool on the
+     server. A denied method gets the spec's answer for one that doesn't exist: 404 `-32601`. Session 5 adds
+     allowed tools (exact names or `prefix*`, plus an explicit deny list that wins).
+  8. Forward a re-serialized body. The three MCP headers are rebuilt from the body, never copied. `Mcp-Param-*` headers
+     are passed through byte for byte; the upstream validates them against the body. `Accept` is passed too;
+     nothing else from the caller is. `traceparent` names the gateway's upstream span; session 5 also puts it in
+     `params._meta` (the 2026-07-28 convention), where a caller's own value still passes through until then.
+  9. Response: JSON or SSE, relayed as it arrives, byte for byte. Upstream 401, 403, 3xx, 5xx and anything that isn't JSON or
+     SSE become a generic 502. If the client leaves mid-stream the upstream is closed, which MCP defines as
+     cancelling the request. Session 5 filters `tools/list` results to the tools the tenant may use (hidden tools
+     are counted in the audit event, not named to the client) and records whether a `tools/call` failed; result
+     content is not inspected or logged.
+- **Same key in two spellings:** `{"name": "a", "Name": "b"}` is refused for the keys that are checked. Go's standard
+  JSON parser ignores case, so an upstream could read the one that wasn't checked.
+- **Error bodies:** what is wrong with the JSON-RPC message is answered with a JSON-RPC error carrying the caller's id;
+  everything else (Origin, key, limits, server, size, upstream failures) uses the gateway's own error shape, which
+  the spec allows for intermediaries. Whether the official SDKs show those well is checked in session 5.
+- **Changed from the 28 Dec design:** `ping` is not a default method (this revision removed it); a missing version
+  header is `-32020`; `Origin` moved to the front; `tools/call` is not a default yet.
+- **Denied tool call response (session 5):** HTTP 200 with a JSON-RPC error (message `tool not permitted`), so standard
+  MCP clients surface it as a normal tool error instead of a transport failure. The code is still to be chosen: the
+  `-32003` planned first is not allowed, because the spec closes `-32000` to `-32019` to new codes and asks for new ones
+  outside `-32768` to `-32000`. It is also checked against the Python and TypeScript SDKs' own codes. The audit
+  event records the tenant, server, tool name and the rule that denied it.
 - **Why filter `tools/list` as well as deny calls:** a model can't be talked into calling a tool it never
   saw, and the tenant's agents don't waste turns on tools that will be refused. Denying the call is the
   control; filtering the list is defence in depth.
-- **Testing:** a small MCP server built with the official Python SDK 2.x (`mcp` package), with harmless
-  tools plus a `delete_everything` tool that only one tenant may call. Unit tests use a fake upstream;
-  the live check runs the real SDK client through the gateway on k3s.
+- **Testing:** unit tests use a fake upstream, plus one SSE test over real connections (uvicorn on both sides). Session 5
+  adds a small MCP server built with the official Python SDK 2.x (`mcp` package), with harmless tools plus a
+  `delete_everything` tool that only one tenant may call; the live check runs the real SDK client through the
+  gateway on k3s.
+
+**Known limits**
+- If the client leaves before the upstream has sent its response headers, the upstream call is not cancelled (as for chat).
+- No CORS support: a browser's preflight (`OPTIONS`) gets 405, so a web page can't use the proxy yet even from an
+  allowed origin. The list only decides which requests with an `Origin` are not refused outright.
+- Nothing limits how many streams a tenant holds open, which matters once `subscriptions/listen` is allowed for one.
+- Refused origins and non-POST requests need no key and add two audit events each, like requests with a bad key (see
+  the audit log's limits).
 
 ### 4. Not in phase 6 (recorded so it isn't assumed)
 
@@ -409,8 +448,8 @@ results table.
 3. Audit log module (schema, chain, checkpoints, fail-closed), wired to every decision point;
    `verify_audit.py` with tamper tests.
 4. MCP proxy core: endpoint, header–body check, method allow-list, re-serialize, JSON and SSE pass-through,
-   config and chart.
-5. MCP policies: `tools/list` filtering, `tools/call` deny, audit events, `_meta` trace context; test MCP
+   denial and completion audit events, config and chart. (Built 30 Dec.)
+5. MCP policies: `tools/list` filtering, `tools/call` deny, tool audit events, `_meta` trace context; test MCP
    server (Python SDK 2.x) and `scripts/live_check_mcp.py`.
 6. Deploy on k3s, live checks for all three done criteria, results in the README, post draft.
 

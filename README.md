@@ -9,7 +9,8 @@ container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
 Phase 5 built (20 Dec): secret and PII inspection of requests and model output, and prompt-injection
 heuristics, all measured (below and in [evals/results](evals/results)).
-Phase 6 in progress: OpenTelemetry traces and the audit log are built; the MCP proxy is not yet.
+Phase 6 in progress: OpenTelemetry traces and the audit log are built. The MCP proxy's core is built
+and unit-tested, but has no per-tool rules yet and hasn't been run on k3s or against a real MCP server.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -57,6 +58,12 @@ Design and threat model: [docs/design.md](docs/design.md).
   first line that was edited, deleted or reordered. Checkpoints kept outside the gateway's reach also show
   cut-off or rewritten logs. If an event can't be written, requests get `503` by default. Limits are listed
   in the [design](docs/design.md).
+- **MCP proxy (in progress, off unless configured):** `POST /mcp/<server>` in front of MCP servers, protocol revision
+  2026-07-28 only. Same keys and requests-per-minute limit as chat. A tenant reaches only the servers and methods
+  listed for it (default: `server/discover` and `tools/list`). The version, method and tool name in the headers must
+  match the body, and the headers sent on are rebuilt from it. Requests with an `Origin` that isn't listed are
+  refused first. JSON and SSE responses pass through unchanged. Every refusal is in the audit log with its reason.
+  Not yet: rules per tool, so allowing `tools/call` allows every tool on that server.
 
 ## Roadmap
 
@@ -129,9 +136,11 @@ Optional, off by default:
 ## Layout
 
 ```
-gateway/config.py     config schema and validation (upstreams, models, tenants)
+gateway/config.py     config schema and validation (upstreams, models, MCP servers, tenants)
 gateway/auth.py       API-key authentication
 gateway/handlers.py   request handling, streaming proxy, token settling
+gateway/mcp.py        MCP proxy: checks, forwarding, JSON and SSE pass-through
+gateway/routes.py     every path the gateway serves
 gateway/ratelimit.py  per-tenant token buckets (requests/min, tokens/min)
 gateway/detectors.py  secret and PII detectors (regexes + checksums), redaction
 gateway/inspection.py request-text inspection: redact / block / flag per tenant policy

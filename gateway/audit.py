@@ -13,8 +13,8 @@ to a volume the gateway can't reach. They are sent in the background: if the Col
 lost, and requests are unaffected.
 
 Rules (docs/design.md, phase 6):
-  - Events hold ids, names from the gateway's own config, codes, counts and timings. Never prompts,
-    completions, matched values, keys or a model name the caller made up.
+  - Events hold ids, names from the gateway's own config (and MCP's own method names), codes, counts and
+    timings. Never prompts, completions, matched values, keys or a name the caller made up.
   - A refusal is written before it is returned. If it can't be, the caller gets a 503 instead
     (on_write_error: closed) and the number of lost events is recorded once writing works again.
 
@@ -44,6 +44,7 @@ copylog = logging.getLogger("gateway.audit")
 
 SCHEMA_VERSION = 1
 NO_PREVIOUS = "0" * 64  # `prev` of a chain's first line
+CLIENT_LEFT = "client_disconnected"  # `outcome` when the client left before its response had been relayed
 _EXPORT_TIMEOUT_S = 2.0
 _CHECKPOINT_DELAY_MS = 1000
 
@@ -63,7 +64,7 @@ _REFUSALS = {
     "upstream_error": "upstream.failed",
 }
 # Which request the event belongs to.
-_CONTEXT = ("request_id", "trace_id", "tenant", "model")
+_CONTEXT = ("request_id", "trace_id", "tenant", "model", "server", "method")
 
 
 def canonical(obj: Mapping) -> bytes:
@@ -211,6 +212,9 @@ class AuditLog:
         """A GatewayError that is a security decision, or an upstream failure."""
         if e.code in ("content_blocked", "prompt_injection_suspected"):
             return self.inspected("input", {**fields, **e.log_fields})
+        if e.denial is not None:
+            return self.record("mcp.denied", {**_context(fields), "decision": "deny", "reason": e.denial,
+                                              "error": e.code})
         event = _REFUSALS.get(e.code)
         if event is None:
             return True
@@ -235,6 +239,7 @@ class AuditLog:
     def completed(self, fields: Mapping) -> bool:
         """The end of a request: the same facts as its access-log line."""
         error = fields.get("error")
+        outcome = fields.get("outcome")
         if error is None:
             decision = "allow"
         else:  # a stream that broke keeps its status 200
@@ -242,7 +247,7 @@ class AuditLog:
             status = fields.get("status", 500)
             decision = "deny" if 400 <= status < 500 and status != 499 else "error"
         return self.record("request.completed", {**fields, "decision": decision,
-                                                 "reason": error or fields.get("outcome")})
+                                                 "reason": error or (outcome if outcome == CLIENT_LEFT else None)})
 
     # ---------------------------------------------------------------- checkpoints
 

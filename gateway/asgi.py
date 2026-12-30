@@ -7,8 +7,9 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from .config import GatewayConfig
-from .handlers import ROUTES, Gateway, lifespan_for
+from .handlers import Gateway, lifespan_for
 from .ratelimit import Backend
+from .routes import ROUTES
 
 
 def create_starlette_app(cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None,
