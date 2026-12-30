@@ -153,6 +153,9 @@ def _headers(kind: str, limit: int, t: Take) -> dict[str, str]:
             f"x-ratelimit-reset-{kind}": f"{t.reset_s:.3f}s"}
 
 
+_MAX_SHOWN = 10**15  # larger token estimates are not spelled out in the error message
+
+
 class RateLimiter:
     def __init__(self, cfg: GatewayConfig, backend: Backend) -> None:
         self.backend = backend
@@ -191,8 +194,10 @@ class RateLimiter:
         limit = self.limits[tenant].tokens_per_minute
         if estimate > limit:
             # Waiting can never make this fit, so 400, not 429 (SDKs retry 429s automatically).
+            # `n` can make the estimate longer than Python agrees to print (4,300 digits).
+            shown = estimate if estimate <= _MAX_SHOWN else f"more than {_MAX_SHOWN}"
             raise GatewayError(400, "request_exceeds_token_limit",
-                               f"This request may use up to {estimate} tokens, more than this key's limit of "
+                               f"This request may use up to {shown} tokens, more than this key's limit of "
                                f"{limit} tokens per minute. Lower max_tokens, n or the prompt size.")
         t = await self._take(f"{tenant}:tokens", limit, estimate)
         if t is None:

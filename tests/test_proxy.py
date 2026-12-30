@@ -153,6 +153,18 @@ def test_json_the_parser_gives_up_on_is_400(make_client, upstream, content):
     assert upstream.requests == [] and tokens_held(client) == 0
 
 
+@pytest.mark.parametrize("field", ["n", "best_of"])
+@pytest.mark.parametrize("digits", [16, 4_299, 4_300])
+def test_huge_sequence_count_is_the_normal_400(make_client, upstream, field, digits):
+    """The longest numbers the parser accepts: times max_tokens, the estimate is too long for Python to print."""
+    client = make_client(make_cfg(max_body_bytes=10_000))
+    r = post_raw(client, with_extra("1").replace(b'"x": 1', f'"{field}": {"9" * digits}'.encode()))
+    error = r.json()["error"]
+    assert r.status_code == 400 and error["code"] == "request_exceeds_token_limit"
+    assert len(error["message"]) < 300
+    assert upstream.requests == [] and tokens_held(client) == 0
+
+
 def test_nesting_near_the_limit_is_never_a_500(make_client):
     """Parsing and writing JSON give up at almost the same depth, so sweep across it: 200 below, 400 above."""
     client = make_client(make_cfg(max_body_bytes=100_000))
