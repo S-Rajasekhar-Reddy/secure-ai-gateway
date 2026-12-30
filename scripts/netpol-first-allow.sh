@@ -4,13 +4,15 @@
 # and times, from the moment the container's Python starts, until its first successful request to vLLM.
 #   RUNS=10 scripts/netpol-first-allow.sh
 set -euo pipefail
+# The interpreter on this machine: make passes PY; run directly, the repo's virtualenv if there is one.
+PY=${PY:-$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)}
 NS=${NAMESPACE:-default}
 RELEASE=${RELEASE:-secure-ai-gateway}
 URL=${VLLM_URL:-http://vllm:8000/v1/models}
 RUNS=${RUNS:-10}
 img=$(kubectl -n "$NS" get deploy "$RELEASE" -o jsonpath='{.spec.template.spec.containers[0].image}')
 
-echo "k3s: $(kubectl version -o json | python3 -c 'import json,sys;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')"
+echo "k3s: $(kubectl version -o json | "$PY" -c 'import json,sys;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')"
 echo "node: $(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.kernelVersion}'), pods on node: $(kubectl get pods -A --no-headers | wc -l)"
 echo "policy: $(kubectl -n "$NS" get networkpolicy "$RELEASE-upstream-lockdown" -o name)"
 echo
@@ -37,7 +39,7 @@ else:
   sleep 2
 done
 
-printf '%s\n' "${results[@]}" | python3 -c "
+printf '%s\n' "${results[@]}" | "$PY" -c "
 import statistics, sys
 v = [float(x) for x in sys.stdin.read().split() if x != 'timeout']
 if v:

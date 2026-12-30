@@ -3,6 +3,8 @@
 # Uses the public `demo` tenant from values-local.yaml. Needs `make observability-up` and a gateway deployed
 # with config.tracing.otlp_endpoint set.
 set -euo pipefail
+# The interpreter on this machine: make passes PY; run directly, the repo's virtualenv if there is one.
+PY=${PY:-$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)}
 RELEASE=${RELEASE:-secure-ai-gateway}
 NAMESPACE=${NAMESPACE:-default}
 OBS_NS=${OBS_NS:-monitoring}
@@ -20,4 +22,4 @@ done
 
 GATEWAY_URL="http://localhost:$PORT/v1" TEMPO_URL="http://localhost:$TEMPO_PORT" MODEL="$MODEL" \
 GATEWAY_KEY=sk-gw-demo-local-only-do-not-use-in-shared-clusters \
-  python scripts/trace_check.py
+  "$PY" scripts/trace_check.py

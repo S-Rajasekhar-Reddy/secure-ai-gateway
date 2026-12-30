@@ -4,6 +4,8 @@
 # requests it sends and one short-lived pod that reads the checkpoint volume.
 # Needs `make observability-up` and a gateway deployed with config.audit.directory set.
 set -euo pipefail
+# The interpreter on this machine: make passes PY; run directly, the repo's virtualenv if there is one.
+PY=${PY:-$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)}
 RELEASE=${RELEASE:-secure-ai-gateway}
 NAMESPACE=${NAMESPACE:-default}
 OBS_NS=${OBS_NS:-monitoring}
@@ -50,7 +52,7 @@ kubectl -n "$OBS_NS" run audit-checkpoint-reader --rm -i --quiet --restart=Never
   > "$tmp/checkpoints.jsonl"
 
 echo; echo "== untouched"
-python scripts/verify_audit.py "$tmp/audit" --checkpoints "$tmp/checkpoints.jsonl" || fail "the untouched log didn't verify"
+"$PY" scripts/verify_audit.py "$tmp/audit" --checkpoints "$tmp/checkpoints.jsonl" || fail "the untouched log didn't verify"
 newest=$(ls -t "$tmp"/audit/audit-*.jsonl | head -1)
 grep -q '"event":"auth.denied"' "$newest" || fail "no auth.denied event in the newest file"
 grep -q '"event":"inspection.input"' "$newest" || fail "no inspection.input event in the newest file"
@@ -60,7 +62,7 @@ tampered() {  # tampered <name> <sed script>: the verifier must fail on a change
   rm -rf "$tmp/t"; cp -r "$tmp/audit" "$tmp/t"
   sed -i "$2" "$tmp/t/$(basename "$newest")"
   echo; echo "== $1"
-  if python scripts/verify_audit.py "$tmp/t" --checkpoints "$tmp/checkpoints.jsonl" > "$tmp/out"; then
+  if "$PY" scripts/verify_audit.py "$tmp/t" --checkpoints "$tmp/checkpoints.jsonl" > "$tmp/out"; then
     cat "$tmp/out"; fail "$1 was not noticed"
   fi
   grep FAIL "$tmp/out"

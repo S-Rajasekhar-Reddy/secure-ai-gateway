@@ -3,6 +3,8 @@
 # Uses the public `demo` tenant from values-local.yaml (60 requests/min), so it can run right after
 # `make live-check-k3s` without waiting for the livecheck tenant's minute to reset.
 set -euo pipefail
+# The interpreter on this machine: make passes PY; run directly, the repo's virtualenv if there is one.
+PY=${PY:-$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)}
 RELEASE=${RELEASE:-secure-ai-gateway}
 NAMESPACE=${NAMESPACE:-default}
 PORT=${PORT:-18081}
@@ -15,7 +17,7 @@ for _ in $(seq 1 20); do curl -sf "localhost:$PORT/healthz" >/dev/null && break;
 
 GATEWAY_URL="http://localhost:$PORT/v1" MODEL="$MODEL" \
 GATEWAY_KEY=sk-gw-demo-local-only-do-not-use-in-shared-clusters \
-  python scripts/live_check_inspection.py
+  "$PY" scripts/live_check_inspection.py
 echo
 echo "Gateway log lines for these requests (inspection fields only, never content):"
 kubectl -n "$NAMESPACE" logs "deploy/$RELEASE" --since=2m | grep -E '"(input_findings|output_findings|injection_score)"' | tail -8 || true
