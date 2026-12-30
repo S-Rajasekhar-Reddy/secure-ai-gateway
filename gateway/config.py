@@ -134,6 +134,14 @@ class RateLimitSettings(_Strict):
     on_limiter_error: Literal["closed", "open"] = "closed"
 
 
+def _otlp_base_url(name: str, v: str | None, signal_path: str) -> str | None:
+    if v is None:
+        return None
+    if not v.startswith(("http://", "https://")):
+        raise ValueError(f"{name} must start with http:// or https:// (OTLP/HTTP, usually port 4318)")
+    return v.rstrip("/").removesuffix(signal_path)
+
+
 class TracingSettings(_Strict):
     # Base URL of an OTLP/HTTP receiver, e.g. http://otel-collector:4318 (the gateway adds /v1/traces).
     # Not set = tracing off: no spans, no x-trace-id, no traceparent sent to the upstream.
@@ -145,11 +153,28 @@ class TracingSettings(_Strict):
     @field_validator("otlp_endpoint")
     @classmethod
     def _base_url(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("otlp_endpoint must start with http:// or https:// (OTLP/HTTP, usually port 4318)")
-        return v.rstrip("/").removesuffix("/v1/traces")
+        return _otlp_base_url("otlp_endpoint", v, "/v1/traces")
+
+
+class AuditSettings(_Strict):
+    # Existing directory for the audit log; every start of the gateway writes its own file there.
+    # Not set = no audit log.
+    directory: str | None = Field(default=None, min_length=1)
+    # If an event can't be written: "closed" answers 503 (nothing happens unrecorded), "open" keeps
+    # serving and logs an error.
+    on_write_error: Literal["closed", "open"] = "closed"
+    # Also write each event to the container log.
+    copy_to_log: bool = False
+    # Base URL of an OTLP/HTTP receiver for checkpoints (the gateway adds /v1/logs). Not set = none, and then
+    # a log that was cut short or rewritten as a whole can't be told from a good one.
+    checkpoint_otlp_endpoint: str | None = None
+    # A checkpoint at the start, after every this many events, and at shutdown.
+    checkpoint_every: int = Field(default=100, ge=1)
+
+    @field_validator("checkpoint_otlp_endpoint")
+    @classmethod
+    def _base_url(cls, v: str | None) -> str | None:
+        return _otlp_base_url("checkpoint_otlp_endpoint", v, "/v1/logs")
 
 
 class GatewayConfig(_Strict):
@@ -158,6 +183,7 @@ class GatewayConfig(_Strict):
     rate_limit: RateLimitSettings = RateLimitSettings()
     inspection: InspectionSettings = InspectionSettings()
     tracing: TracingSettings = TracingSettings()
+    audit: AuditSettings = AuditSettings()
     upstreams: dict[str, Upstream]
     models: dict[str, Route]
     tenants: list[Tenant]

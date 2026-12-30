@@ -9,6 +9,7 @@ container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
 Phase 5 built (20 Dec): secret and PII inspection of requests and model output, and prompt-injection
 heuristics, all measured (below and in [evals/results](evals/results)).
+Phase 6 in progress: OpenTelemetry traces and the audit log are built; the MCP proxy is not yet.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -51,12 +52,18 @@ Design and threat model: [docs/design.md](docs/design.md).
 - **Logs:** one JSON line per request with tenant, model, status, tokens, timings and counts of what
   inspection found; never prompts, completions, keys or matched values.
 
+- **Audit log (tamper-evident, optional):** one line per decision (who was refused what and why, what inspection
+  did) and per finished request, each chained to the one before by SHA-256. `scripts/verify_audit.py` names the
+  first line that was edited, deleted or reordered. Checkpoints kept outside the gateway's reach also show
+  cut-off or rewritten logs. If an event can't be written, requests get `503` by default. Limits are listed
+  in the [design](docs/design.md).
+
 ## Roadmap
 
 | Milestone | Target |
 |---|---|
 | PII redaction, prompt-injection detection | Dec 2026 |
-| OpenTelemetry audit logs, MCP tool permission policies | Jan 2027 |
+| OpenTelemetry traces, audit log, MCP tool permission policies | Jan 2027 |
 | Red-team suite, latency overhead benchmark | Jan 2027 |
 | v1.0 | Feb 2027 |
 

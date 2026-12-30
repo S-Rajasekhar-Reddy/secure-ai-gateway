@@ -3,7 +3,7 @@
 Status: 30 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
 image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of requests and of model
 output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 design (traces,
-audit log, MCP permission policies) agreed 28 Dec; gateway tracing built 30 Dec, audit log and MCP not
+audit log, MCP permission policies) agreed 28 Dec; gateway tracing and audit log built 30 Dec, MCP not
 built yet.
 
 ## Problem
@@ -35,7 +35,7 @@ client (OpenAI SDK) ──HTTPS──▶ gateway ──HTTP (in-cluster)──�
                       config (YAML: upstreams, models, tenants with key hashes)
                       access log (JSON, stdout)
                       traces (OTLP/HTTP, optional) ──▶ OpenTelemetry Collector ──▶ Tempo
-                      later: audit log
+                      audit log, checkpoints -> Collector
                       rate-limit buckets: in memory (one replica) or Redis (shared across replicas)
 ```
 
@@ -103,12 +103,13 @@ doesn't stop the model: it waits for the answer, charges its real usage and reco
 | Spoofing | Calling without a key, guessing keys | 256-bit random keys, stored as SHA-256 only; uniform 401 | v0.1 |
 | Tampering | Duplicate JSON keys or parser differences so the backend sees a different `model` than the gateway checked | Parse once, forward the re-serialized body | v0.1 |
 | Tampering | Prompt injection in user input or retrieved content | Injection detection on input (flag/block) | Phase 5 |
-| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); audit log per request | ids phase 4; audit Phase 6 (designed) |
+| Repudiation | "We never sent that request" | Gateway-minted request ids end to end (caller's id logged separately); tamper-evident audit log per request | ids phase 4; audit phase 6 |
 | Information disclosure | Model enumeration across tenants | Same 404 for unknown and not-allowed models; `/v1/models` lists only the tenant's | v0.1 |
 | Information disclosure | Secrets or PII in prompts, model output and logs | Logs exclude prompts, keys and matched values; secret/PII redaction or blocking on input and output (incl. streams and thinking text); logprobs refused while output inspection is on | v0.1 logs; inspection phase 5 |
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
+| Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Per-IP limits at the ingress; `on_write_error: open` | Open: ingress limits off by default, no rotation |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP tool permission policies | v0.1 models; MCP Phase 6 (designed) |
 | Elevation of privilege | Client in the cluster calling vLLM directly, skipping auth and limits | NetworkPolicy: only the gateway (plus monitoring and P1's load Jobs) reaches vLLM | Chart option; on for local k3s |
@@ -140,7 +141,7 @@ hashes per tenant, and multi-region.
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 | Client `traceparent` becomes a span link, not the parent | Callers can't graft gateway spans onto other traces or force sampling | The client's trace and the gateway's trace are two traces joined by a link |
 | Tracing never blocks requests (async export, drop on failure) | Observability must not cause outages | Spans can be lost while the collector is down; the audit log is the record |
-| Audit log separate from the access log, hash-chained, checkpoints sent to the OTel pipeline | Edits, deletions and reordering are detectable; checkpoints live where the file owner can't rewrite them | A second sink to run; a chain per instance, so verification is per instance |
+| Audit log separate from the access log, hash-chained, checkpoints through the Collector to a file on its own volume | Edits, deletions and reordering are detectable; checkpoints live where the gateway can't rewrite them | A second sink to run; a chain per instance, so verification is per instance |
 | Audit write failure fails closed (503), configurable | A security gateway that silently stops auditing is worse than one that stops serving | An audit-volume problem becomes an outage unless switched to `open` |
 | MCP 2026-07-28 only | Stateless (any replica), header mirroring built for gateways, current SDKs speak it | Older session-based clients are refused until a compatibility layer is built |
 | MCP header–body mismatch → 400 `-32020` | Same parser-differential class as duplicate JSON keys | Strict clients only; matches the spec's server rule |
@@ -258,7 +259,7 @@ results table.
 - Reported per type: precision, recall, false-positive rate; plus detector time per request (p50/p99).
   End-to-end latency against direct-to-vLLM stays in phase 7.
 
-## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; tracing built 30 Dec, the rest not yet)
+## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; tracing and audit log built 30 Dec, MCP not yet)
 
 **Done when (from the plan, made measurable):**
 1. One request is traceable end to end: a single trace in Tempo shows the gateway's steps and vLLM's own
@@ -299,32 +300,57 @@ results table.
   export gets 2 s and shutdown waits at most 3 s for the last spans (the SDK alone would wait up to 30 s).
 - **Off by default in code, on in values-local.** No OTLP endpoint configured means a no-op tracer.
 
-### 2. Audit log (tamper-evident)
+### 2. Audit log (tamper-evident) (built 30 Dec, except the MCP events)
 
-- **What it records:** security decisions and outcomes, not traffic. One event per completed request
-  (same facts as the access log), plus one per decision: auth failure, rate-limit denial, inspection
-  block/redact/flag, injection flag/block, MCP method denied, tool hidden from a list, tool call allowed,
-  tool call denied, upstream failure, and gateway start (config hash, version).
-- **Schema v1 (JSON lines):** `v`, `seq`, `ts`, `instance`, `event`, `request_id`, `trace_id`, `tenant`,
-  `decision`, `reason`, and event-specific fields (`model`, `mcp_server`, `tool`, counts). No prompt text,
-  tool arguments or results, matched values or keys.
+- **What it records:** security decisions and outcomes, not content. Every request to `/v1/models` and the
+  completion endpoints ends in one `request.completed` event (the facts of its access-log line). Before it comes one
+  event per decision: `auth.denied`, `model.denied`, `ratelimit.denied`, `inspection.input` and
+  `inspection.output` (block, redact or flag), `injection.input` (flag or block), `upstream.failed`. Other
+  refusals (bad JSON, `max_tokens` too large) are only in `request.completed`. The MCP events (method denied,
+  tool hidden, tool call allowed or denied) come with the proxy in sessions 4 and 5.
+- **Schema v1 (JSON lines):** `v`, `seq`, `ts`, `instance`, `event`, `prev`, `hash` on every line; `request_id`,
+  `trace_id`, `tenant`, `model`, `decision`, `reason` where they apply; and event-specific fields (finding
+  counts, injection score and rule names, status, tokens, timings). No prompt text, tool arguments or results,
+  matched values or keys. A model name that isn't the tenant's is not recorded, because the caller made it up.
 - **Hash chain:** each line carries `prev` (hash of the previous line) and `hash` = SHA-256 of the
-  canonical JSON of the line without `hash`. The first line of each instance's chain is a `chain.start`
-  event with a random chain id. Editing, deleting or reordering any line breaks every hash after it.
-- **Anchors:** a chain alone can be rewritten wholesale by someone who controls the file. So every N
-  events (and at shutdown) the gateway emits a `chain.checkpoint` (seq + hash) to a second place, the
-  OpenTelemetry pipeline as a log/span event, which the file's owner can't silently rewrite. The verifier
-  can check the file against checkpoints when given them. Checkpoints sent while the collector is down
-  are lost; the chain itself still detects edits.
-- **Where it goes:** an append-only JSONL file (path in config; the chart mounts a volume) with an
-  optional copy to stdout. One chain per gateway instance, so replicas never contend for a shared counter.
-- **Writes are synchronous with the decision.** Denial events are written and flushed before the
-  refusal is returned; the `request.completed` event is written when the request finishes, like the
-  access log line. If the audit sink can't be written, the gateway fails closed with 503
-  (configurable, like the Redis limiter), because a security gateway that silently stops auditing is
-  worse than one that stops serving.
-- **`scripts/verify_audit.py`:** recomputes the chain, reports the first broken `seq`, and checks
-  checkpoints if supplied.
+  canonical JSON of the line without `hash`. Editing, deleting or reordering any line breaks the chain there.
+- **One file per gateway start, one chain per file.** The first line is `chain.start`: a random chain id, the
+  gateway version and a hash of the running config (this is also the "gateway start" event). Replicas never
+  contend for a shared counter, and a line cut short by a crash is never continued.
+- **Checkpoints:** a chain alone can be rewritten wholesale, cut short at the end, or deleted by someone who
+  controls the file. So at the start, after every N events (100 by default) and at shutdown the gateway sends a
+  `chain.checkpoint` (chain id, seq, hash) as an OpenTelemetry log record to the Collector, whose file
+  exporter appends it to a file on the Collector's own volume in `monitoring`. The gateway pod can't mount or
+  change that volume. The exporter needs `append: true`: by default it empties its file at every start.
+  Checkpoints are sent in the background; those sent while the Collector is down are lost, and requests are
+  unaffected.
+- **Where it goes:** the directory in `audit.directory` (the chart mounts a volume there and keeps its claim on
+  uninstall), with an optional copy in the container log (`copy_to_log`). Off when no directory is set; on in
+  values-local.
+- **Writes are synchronous with the decision.** Decision events are written before the request goes on, and a
+  refusal's events before the refusal is returned.
+- **If an event can't be written** (`on_write_error: closed`, the default) the caller gets 503
+  `audit_unavailable`, including in place of a non-streamed answer the model has already given. A stream has
+  already been sent when its last event is written, so that one request gets through; the next ones are
+  refused before the model is called. A half-written line is cut back. Every request retries, and the first
+  success records `audit.recovered` with the number of events lost. The access-log line of an affected
+  request says `audit_written: false` and keeps the original error. The gateway refuses to start if the
+  directory can't be written. With `open` it serves on and logs one error per outage.
+- **`scripts/verify_audit.py`:** standard library only and independent of the gateway's code. Names the first bad line of an edited,
+  deleted, inserted or reordered log. With `--checkpoints` it also catches cut-off lines and full rewrites up to
+  the last checkpoint, and, given the whole directory, deleted files.
+
+**Known limits**
+- Lines after the last checkpoint are covered by the chain only: whoever controls the file can cut or rewrite
+  them unnoticed until the next one.
+- Checkpoints prove what the gateway sent. Someone who takes over the running gateway can write false events
+  from then on, and any pod that can reach the Collector can add false checkpoints (these make the
+  verifier fail, they can't make it pass). Earlier checkpoints can't be changed from the gateway.
+- Writes are not fsynced: they survive a gateway crash, but a machine crash can lose the last ones. After that, the
+  verifier reports the lines a checkpoint proves are missing.
+- No rotation or retention. A request with a bad key adds two events (858 bytes measured on the laptop), so roughly 1.2 million of
+  them fill the chart's 1 GiB volume, and in `closed` mode a full volume means 503 for everyone. Per-IP limits at the
+  ingress slow this down; they are off by default.
 
 ### 3. MCP proxy with permission policies
 

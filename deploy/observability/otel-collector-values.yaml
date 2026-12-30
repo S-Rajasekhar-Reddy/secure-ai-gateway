@@ -1,4 +1,5 @@
-# OpenTelemetry Collector for local k3s: OTLP in (gRPC 4317, HTTP 4318), Tempo out.
+# OpenTelemetry Collector for local k3s: OTLP in (gRPC 4317, HTTP 4318); traces to Tempo, the gateway's
+# audit checkpoints to a file on a volume of its own (audit-checkpoints-pvc.yaml).
 # Chart: opentelemetry-collector from https://open-telemetry.github.io/opentelemetry-helm-charts
 # (version pinned in the Makefile).
 fullnameOverride: otel-collector
@@ -13,6 +14,11 @@ config:
     prometheus: null
   processors:
     batch: null             # deprecated upstream; the Tempo exporter batches instead (below)
+    # Only audit checkpoints belong in the checkpoint file, whatever else is sent as logs.
+    filter/audit-checkpoints:
+      error_mode: propagate
+      log_conditions:
+        - log.attributes["audit.chain"] == nil
   exporters:
     otlp_grpc/tempo:
       endpoint: tempo.monitoring.svc.cluster.local:4317
@@ -22,13 +28,19 @@ config:
         batch:              # same behaviour as the old batch processor's defaults
           flush_timeout: 200ms
           min_size: 8192    # spans
+    file/audit-checkpoints:
+      path: /var/lib/audit-checkpoints/audit-checkpoints.jsonl
+      append: true          # the default empties the file every time the Collector starts
     # Off by default: defined, but in no pipeline. To print spans in the collector's log, add
     # `debug` to the traces exporters below.
     debug:
       verbosity: detailed
   service:
     pipelines:
-      logs: null
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, filter/audit-checkpoints]
+        exporters: [file/audit-checkpoints]
       metrics: null
       traces:
         receivers: [otlp]
@@ -44,6 +56,14 @@ ports:
     enabled: false
   zipkin:
     enabled: false
+
+extraVolumes:
+  - name: audit-checkpoints
+    persistentVolumeClaim:
+      claimName: audit-checkpoints
+extraVolumeMounts:
+  - name: audit-checkpoints
+    mountPath: /var/lib/audit-checkpoints
 
 resources:
   requests:

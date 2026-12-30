@@ -46,6 +46,15 @@ inspection:
 #   sample_ratio: 1.0                # share of requests traced; traced ones return x-trace-id
 #   service_name: secure-ai-gateway
 
+# Tamper-evident audit log: who was refused what and why, and how every request ended. No prompts, completions,
+# matched values or keys. Check it with scripts/verify_audit.py. Off unless `directory` is set.
+# audit:
+#   directory: /var/lib/gateway/audit   # must exist; every start of the gateway writes its own file
+#   on_write_error: closed           # 503 if an event can't be written; open = keep serving
+#   copy_to_log: false               # also print each event to the container log
+#   checkpoint_otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318   # base URL, no /v1/logs
+#   checkpoint_every: 100            # events between checkpoints
+
 upstreams:
   p1-vllm:
     base_url: http://vllm.default.svc.cluster.local:8000   # from outside k3s: http://localhost:8000 via port-forward

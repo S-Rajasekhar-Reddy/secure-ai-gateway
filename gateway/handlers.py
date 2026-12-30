@@ -10,7 +10,8 @@ Request path for /v1/chat/completions and /v1/completions:
     -> route to upstream -> forward a re-serialized body with fresh headers
     -> stream the response back (output inspection: whole body, or a holdback window for streams)
     -> settle tokens from the response's usage
-Each step is a span when tracing is on (gateway/tracing.py).
+Each step is a span when tracing is on (gateway/tracing.py). Decisions and the end of every request go to the
+audit log when it is on (gateway/audit.py), before the response where one can still be refused.
 """
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from .audit import AuditLog, config_sha256
+from .audit import unavailable as audit_unavailable
 from .auth import KeyStore
 from .config import GatewayConfig, Route, Tenant
 from .errors import GatewayError
@@ -72,6 +75,7 @@ class Gateway:
                  limiter_backend: Backend | None = None, span_exporter=None) -> None:
         self.cfg = cfg
         self.tracing = Tracing(cfg.tracing, span_exporter)
+        self.audit = AuditLog(cfg.audit, config_sha256(cfg))
         self.keys = KeyStore(cfg)
         self._owned_backend = None  # a backend this gateway created and must close
         if limiter_backend is None and cfg.rate_limit.backend == "memory":
@@ -82,6 +86,7 @@ class Gateway:
         self.clients: dict[str, httpx.AsyncClient] = {}
 
     async def start(self) -> None:
+        self.audit.start()  # first: it refuses to start if the log can't be written (on_write_error: closed)
         if self.limiter is None:
             self._owned_backend = redis_backend_from_config(self.cfg)
             self.limiter = RateLimiter(self.cfg, self._owned_backend)
@@ -103,6 +108,7 @@ class Gateway:
             await c.aclose()
         if self._owned_backend is not None:
             await self._owned_backend.aclose()
+        await self.audit.stop()
         await self.tracing.stop()
 
 
@@ -164,10 +170,40 @@ def _authorize_model(gw: Gateway, tenant: Tenant, body: dict) -> str:
     return model
 
 
-def _finish(trace: RequestTrace, fields: dict) -> None:
-    """The end of every completion request: one access-log line, and the end of its trace."""
+def _record_end(gw: Gateway, fields: dict, *, audited: bool = True, sent: bool = False) -> GatewayError | None:
+    """The end of every request: its audit event and its access-log line. `audited` is False if an earlier
+    audit event of this request couldn't be written.
+
+    Returns the 503 to send instead of the response, if the audit log failed and must not (on_write_error:
+    closed). With `sent` the response is already out, so there is nothing left to replace."""
+    refusal = None
+
+    def refuse() -> None:
+        nonlocal refusal
+        refusal = audit_unavailable()
+        if "error" in fields:
+            fields["original_error"] = fields["error"]
+        fields.update(original_status=fields.get("status"), status=refusal.status, error=refusal.code)
+
+    replaceable = gw.audit.fail_closed and not sent
+    if not audited and replaceable and fields.get("error") != "audit_unavailable":
+        refuse()
+    if not gw.audit.completed(fields):
+        audited = False
+        if replaceable and fields.get("error") != "audit_unavailable":
+            refuse()
+    if not audited:
+        fields["audit_written"] = False
     _access_log(**fields)
+    return refusal
+
+
+def _finish(gw: Gateway, trace: RequestTrace, fields: dict, *, audited: bool = True,
+            sent: bool = False) -> GatewayError | None:
+    """The end of every completion request: _record_end, and the end of its trace."""
+    refusal = _record_end(gw, fields, audited=audited, sent=sent)
     trace.end(fields)
+    return refusal
 
 
 async def _settle(gw: Gateway, trace: RequestTrace, tenant: str, reserved: int, actual: int) -> None:
@@ -369,10 +405,12 @@ async def list_models(request: Request) -> Response:
     try:
         tenant = gw.keys.authenticate(request.headers.get("authorization"))
     except GatewayError as e:
-        _access_log(**base, status=e.status, error=e.code)
+        audited = gw.audit.refused(e, base)
+        e = _record_end(gw, {**base, "status": e.status, "error": e.code}, audited=audited) or e
         return e.response(rid)
     data = [{"id": m, "object": "model", "owned_by": "gateway"} for m in tenant.models]
-    _access_log(**base, tenant=tenant.name, status=200)
+    if refusal := _record_end(gw, {**base, "tenant": tenant.name, "status": 200}):
+        return refusal.response(rid)
     return JSONResponse({"object": "list", "data": data}, headers={"x-request-id": rid})
 
 
@@ -383,7 +421,8 @@ async def proxy_completion(request: Request) -> Response:
     if client_rid:
         fields["client_request_id"] = client_rid
     fields["path"] = request.url.path
-    trace = request.app.state.gw.tracing.request(request.headers)
+    gw: Gateway = request.app.state.gw
+    trace = gw.tracing.request(request.headers)
     if trace.trace_id:
         fields["trace_id"] = trace.trace_id
     try:
@@ -392,22 +431,22 @@ async def proxy_completion(request: Request) -> Response:
         # The client left while sending its request: nothing was forwarded or reserved, and there is
         # nobody to answer, so no status is logged. The response only satisfies the server.
         fields["outcome"] = _CLIENT_LEFT
-        _finish(trace, fields)
+        _finish(gw, trace, fields, sent=True)
         response = Response(status_code=400)
     except Exception:
         # Anything unexpected: OpenAI-shaped 500 and still one access-log line. Any token reservation
         # is kept (conservative).
         errlog.exception("unhandled error (request_id=%s)", rid)
         fields.update(status=500, error="internal_error")
-        _finish(trace, fields)
-        response = GatewayError(500, "internal_error", "Internal gateway error.").response(rid)
+        e = _finish(gw, trace, fields) or GatewayError(500, "internal_error", "Internal gateway error.")
+        response = e.response(rid)
     if trace.trace_id:
         response.headers["x-trace-id"] = trace.trace_id
     return response
 
 
-def _inspect_input(gw: Gateway, trace: RequestTrace, body: dict, policy) -> dict:
-    """Inspect (and redact) the request text; returns the access-log fields."""
+def _inspect_input(gw: Gateway, trace: RequestTrace, body: dict, policy, fields: dict) -> None:
+    """Inspect (and redact) the request text; adds what it found to the access-log fields."""
     with trace.span("inspection.input") as span:
         try:
             found = inspect_input(body, policy, gw.cfg.inspection.injection_threshold).log_fields()
@@ -415,7 +454,9 @@ def _inspect_input(gw: Gateway, trace: RequestTrace, body: dict, policy) -> dict
             add_finding_events(span, e.log_fields)  # blocked: the findings are on the error
             raise
         add_finding_events(span, found)
-        return found
+    fields.update(found)
+    if not gw.audit.inspected("input", fields) and gw.audit.fail_closed:
+        raise audit_unavailable()
 
 
 async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) -> Response:
@@ -426,6 +467,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     reserved = 0
     rl_headers: dict[str, str] = {}
     try:
+        gw.audit.require()
         with trace.span("auth"):
             tenant = gw.keys.authenticate(request.headers.get("authorization"))
         fields["tenant"] = tenant.name
@@ -439,7 +481,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         max_output = _apply_output_policy(body, route)
         # Content inspection before the token estimate, so the estimate uses the redacted text.
         if (policy := gw.cfg.input_policy_for(tenant)) is not None:
-            fields.update(_inspect_input(gw, trace, body, policy))
+            _inspect_input(gw, trace, body, policy, fields)
         if gw.cfg.output_policy_for(tenant) is not None and _wants_logprobs(body):
             # Logprobs list every generated token, so they would carry the text output inspection redacts.
             raise GatewayError(400, "logprobs_not_supported",
@@ -476,9 +518,10 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         if reserved and tenant is not None:
             await _settle(gw, trace, tenant.name, reserved, 0)  # nothing was generated
             fields["tokens_charged"] = 0
+        audited = gw.audit.refused(e, fields)
         fields.update(e.log_fields)
         fields.update(status=e.status, error=e.code, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-        _finish(trace, fields)
+        e = _finish(gw, trace, fields, audited=audited) or e
         if e.status != 429:
             e.headers = {**rl_headers, **e.headers}
         return e.response(rid)
@@ -517,15 +560,17 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
             # else keep the estimate (e.g. the client disconnected before the usage chunk).
             actual = 0 if status >= 400 else (tap.total if tap.total is not None else reserved)
             await _settle(gw, trace, tenant.name, reserved, actual)
+            audited = True
             if out_filter is not None:
                 found = out_filter.report.log_fields()
                 fields.update(found)
                 add_finding_events(trace.root, found)
+                audited = gw.audit.inspected("output", fields)
             if tap.uninspectable:
                 fields["error"] = "output_uninspectable"
             fields.update(tokens_charged=actual, bytes_out=sent,
                           latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-            _finish(trace, fields)
+            _finish(gw, trace, fields, audited=audited, sent=True)
             # Already closed after a complete response. After a disconnect this is what tells the model
             # server to stop generating.
             with anyio.move_on_after(_CLOSE_TIMEOUT_S), suppress(httpx.HTTPError):
@@ -609,9 +654,9 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
         await _settle(gw, trace, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
         fields.update(status=502, error="output_uninspectable", detail=problem, tokens_charged=reserved,
                       latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-        _finish(trace, fields)
-        e = GatewayError(502, "output_uninspectable", "The model response could not be inspected.",
-                         headers={k: v for k, v in headers.items() if k.startswith("x-ratelimit")})
+        e = _finish(gw, trace, fields) or GatewayError(
+            502, "output_uninspectable", "The model response could not be inspected.",
+            headers={k: v for k, v in headers.items() if k.startswith("x-ratelimit")})
         return e.response(rid)
     total = _total_tokens(body)
     actual = total if total is not None else reserved
@@ -620,9 +665,11 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
     payload = json.dumps(body).encode()
     fields.update(found)
     add_finding_events(trace.root, found)
+    audited = gw.audit.inspected("output", fields)
     fields.update(tokens_charged=actual, bytes_out=len(payload),
                   latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-    _finish(trace, fields)
+    if refusal := _finish(gw, trace, fields, audited=audited):
+        return refusal.response(rid)  # an answer that can't be recorded isn't given
     headers["content-type"] = "application/json"
     return Response(payload, status_code=200, headers=headers)
 

@@ -34,9 +34,23 @@ config:
     stream_holdback_chars: 256
   # Request traces over OTLP/HTTP. Off until otlp_endpoint is set (see config/gateway.example.yaml).
   tracing: {}
+  # Tamper-evident audit log. Off until `directory` is set (see config/gateway.example.yaml); the chart
+  # mounts a volume there (see `audit` below).
+  audit: {}
   upstreams: {}
   models: {}
   tenants: []
+
+# The volume mounted at config.audit.directory. Without persistence it is an emptyDir, and the audit log
+# is lost with the pod. The claim is kept when the release is uninstalled. With replicaCount > 1 on
+# several nodes, use an accessMode or storage class that all of them can mount: every pod writes its own files.
+audit:
+  persistence:
+    enabled: false
+    existingClaim: ""        # use this claim instead of creating one
+    storageClass: ""         # empty = the cluster's default
+    accessMode: ReadWriteOnce
+    size: 1Gi
 
 # Upstream credentials (e.g. vLLM --api-key) from existing Secrets, exposed as env vars that
 # config.upstreams.<name>.api_key_env names.

@@ -8,8 +8,8 @@ license = {text = "Apache-2.0"}
 dependencies = [
   "fastapi>=0.115",
   "httpx>=0.27",
-  "opentelemetry-exporter-otlp-proto-http>=1.40",
-  "opentelemetry-sdk>=1.40",
+  "opentelemetry-exporter-otlp-proto-http>=1.46",
+  "opentelemetry-sdk>=1.46",  # 1.46: opentelemetry.sdk.logs is public
   "pydantic>=2.7",
   "pyyaml>=6",
   "redis>=5",

@@ -34,6 +34,9 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        {{- if .Values.config.audit.directory }}
+        fsGroup: 10001             # lets the gateway write to the audit volume
+        {{- end }}
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -83,9 +86,22 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.config.audit.directory }}
+            - name: audit
+              mountPath: {{ .Values.config.audit.directory }}
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "sag.fullname" . }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.config.audit.directory }}
+        - name: audit
+          {{- if .Values.audit.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.audit.persistence.existingClaim | default (printf "%s-audit" (include "sag.fullname" .)) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}

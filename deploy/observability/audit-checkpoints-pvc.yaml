@@ -1,0 +1,13 @@
+# Where the Collector writes the gateway's audit checkpoints. In `monitoring`, so the gateway (namespace
+# default, no service-account token) can't mount or change it. Applied by `make observability-up`; not
+# removed by `make observability-down`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: audit-checkpoints
+  namespace: monitoring
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 100Mi

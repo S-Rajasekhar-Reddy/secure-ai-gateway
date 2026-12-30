@@ -162,6 +162,18 @@ def add_finding_events(span: ot.Span, fields: Mapping) -> None:
             "injection.action": fields.get("input_actions", {}).get("injection", "none")})
 
 
+async def shutdown_in_background(provider, what: str) -> None:
+    """Flush and stop an OpenTelemetry provider, waiting at most _SHUTDOWN_TIMEOUT_S."""
+    # A daemon thread, so a stuck export can't keep the process alive either.
+    worker = threading.Thread(target=provider.shutdown, name="telemetry-shutdown", daemon=True)
+    worker.start()
+    deadline = time.monotonic() + _SHUTDOWN_TIMEOUT_S
+    while worker.is_alive() and time.monotonic() < deadline:
+        await anyio.sleep(0.02)
+    if worker.is_alive():
+        log.warning("telemetry: %s not delivered within %.0f s; dropped", what, _SHUTDOWN_TIMEOUT_S)
+
+
 class Tracing:
     """Owns the tracer provider. `exporter` is for tests: spans go to it synchronously."""
 
@@ -194,16 +206,8 @@ class Tracing:
         self._tracer = self._provider.get_tracer("gateway", __version__)
 
     async def stop(self) -> None:
-        if self._provider is None:
-            return
-        # A daemon thread, so a stuck export can't keep the process alive either.
-        worker = threading.Thread(target=self._provider.shutdown, name="tracing-shutdown", daemon=True)
-        worker.start()
-        deadline = time.monotonic() + _SHUTDOWN_TIMEOUT_S
-        while worker.is_alive() and time.monotonic() < deadline:
-            await anyio.sleep(0.02)
-        if worker.is_alive():
-            log.warning("tracing: last spans not delivered within %.0f s; dropped", _SHUTDOWN_TIMEOUT_S)
+        if self._provider is not None:
+            await shutdown_in_background(self._provider, "last spans")
 
     def request(self, headers: Mapping[str, str]) -> RequestTrace:
         return RequestTrace(self._tracer, headers)

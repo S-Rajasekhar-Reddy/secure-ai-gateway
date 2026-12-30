@@ -8,6 +8,13 @@ config:
   tracing:
     otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318
     sample_ratio: 1.0
+  # Every start writes its own file on the volume below. Checkpoints go through the same Collector to a
+  # volume in `monitoring` that the gateway can't reach.
+  audit:
+    directory: /var/lib/gateway/audit
+    on_write_error: closed
+    checkpoint_otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318
+    checkpoint_every: 100
   upstreams:
     p1-vllm:
       base_url: http://vllm.default.svc.cluster.local:8000
@@ -29,6 +36,10 @@ config:
       limits:                    # what scripts/live_check.py expects
         requests_per_minute: 4
         tokens_per_minute: 4000
+
+audit:
+  persistence:
+    enabled: true
 
 # Only the gateway may call P1's vLLM, plus what P1 itself needs: Prometheus (namespace monitoring)
 # and P1's in-cluster load Jobs (Kubernetes labels Job pods job-name=<job>).

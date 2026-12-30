@@ -1,4 +1,4 @@
-.PHONY: install lock lock-check test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s lockdown-test \
+.PHONY: install lock lock-check test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s lockdown-test \
         observability-up observability-down observability-status
 
 # Local k3s (same cluster as the P1 vLLM platform)
@@ -73,10 +73,14 @@ live-check-inspection-k3s:  ## Input/output inspection check against the deploye
 trace-check-k3s:  ## One request = one trace in Tempo, gateway spans plus vLLM's (phase 6)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-trace-check.sh
 
+audit-check-k3s:  ## The deployed audit log verifies against its checkpoints; tampered copies don't (phase 6)
+	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-audit-check.sh
+
 lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/lockdown-test.sh $${MODE:-on}
 
-# Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring).
+# Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring). The Collector
+# also writes the gateway's audit checkpoints to its own volume.
 # Charts are pinned and fetched with --repo, so nothing is added to `helm repo list`.
 OBS_NS                := monitoring
 OBS_DIR               := deploy/observability
@@ -88,11 +92,12 @@ OTELCOL_CHART_VERSION := 0.185.0
 observability-up:  ## Install or upgrade Tempo, the OpenTelemetry Collector and the Grafana data source
 	helm upgrade --install tempo tempo --repo $(TEMPO_CHART_REPO) --version $(TEMPO_CHART_VERSION) \
 	  -n $(OBS_NS) -f $(OBS_DIR)/tempo-values.yaml --wait --timeout 5m
+	kubectl apply -f $(OBS_DIR)/audit-checkpoints-pvc.yaml
 	helm upgrade --install otel-collector opentelemetry-collector --repo $(OTELCOL_CHART_REPO) \
 	  --version $(OTELCOL_CHART_VERSION) -n $(OBS_NS) -f $(OBS_DIR)/otel-collector-values.yaml --wait --timeout 5m
 	kubectl apply -f $(OBS_DIR)/grafana-datasource-tempo.yaml
 
-observability-down:  ## Remove the tracing backend; Tempo's volume (stored traces) is kept
+observability-down:  ## Remove the tracing backend; the volumes (stored traces, audit checkpoints) are kept
 	kubectl delete -f $(OBS_DIR)/grafana-datasource-tempo.yaml --ignore-not-found
 	helm uninstall otel-collector -n $(OBS_NS) --wait || echo "release otel-collector not installed"
 	helm uninstall tempo -n $(OBS_NS) --wait || echo "release tempo not installed"
@@ -100,4 +105,5 @@ observability-down:  ## Remove the tracing backend; Tempo's volume (stored trace
 observability-status:  ## Show the tracing releases, pods, services, volume and data source
 	helm list -n $(OBS_NS) --filter '^(tempo|otel-collector)$$'
 	kubectl -n $(OBS_NS) get pods,svc,pvc -l 'app.kubernetes.io/instance in (tempo,otel-collector)'
+	kubectl -n $(OBS_NS) get pvc audit-checkpoints --ignore-not-found
 	kubectl -n $(OBS_NS) get configmap tempo-grafana-datasource --ignore-not-found
