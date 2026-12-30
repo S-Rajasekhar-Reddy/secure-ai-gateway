@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import threading
+import time
 from types import SimpleNamespace
 
 from starlette.applications import Starlette
@@ -103,10 +105,38 @@ def cfg_for(port: int, **overrides):
                     **overrides)
 
 
-def open_request(port: int, body: dict | bytes, *, declared: int | None = None, key: str = KEY_A) -> socket.socket:
+def open_request(port: int, body: dict | bytes, *, declared: int | None = None, key: str = KEY_A,
+                 path: str = CHAT) -> socket.socket:
     """Send a request over a socket of its own and return the socket, without waiting for an answer."""
     payload = json.dumps(body).encode() if isinstance(body, dict) else body
     s = socket.create_connection(("127.0.0.1", port), timeout=10)
-    s.sendall(f"POST {CHAT} HTTP/1.1\r\nhost: gateway\r\ncontent-type: application/json\r\n"
+    s.sendall(f"POST {path} HTTP/1.1\r\nhost: gateway\r\ncontent-type: application/json\r\n"
               f"authorization: Bearer {key}\r\ncontent-length: {declared or len(payload)}\r\n\r\n".encode() + payload)
     return s
+
+
+def trickle(s: socket.socket, stop: threading.Event, seconds: float = 0.05) -> None:
+    """Keep a connection busy with one byte at a time, until `stop` or until it is closed."""
+    def run():
+        while not stop.wait(seconds):
+            try:
+                s.sendall(b" ")
+            except OSError:
+                return
+    threading.Thread(target=run, daemon=True).start()
+
+
+def read_to_end(s: socket.socket, timeout: float) -> tuple[bytes, bool]:
+    """What arrives until the other side closes the connection, and whether it did within `timeout` seconds."""
+    received, deadline = b"", time.monotonic() + timeout
+    while (left := deadline - time.monotonic()) > 0:
+        s.settimeout(left)
+        try:
+            if not (part := s.recv(65_536)):
+                return received, True
+            received += part
+        except TimeoutError:
+            break
+        except ConnectionResetError:  # closed, with some of our bytes unread
+            return received, True
+    return received, False

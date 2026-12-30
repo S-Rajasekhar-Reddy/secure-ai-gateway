@@ -21,6 +21,8 @@ resources:
 # Only key hashes go here, never keys. rate_limit.backend is set by the chart (see redis.enabled).
 config:
   max_body_bytes: 1048576
+  limits:
+    body_read_timeout_seconds: 30   # for the whole request body; a slower upload gets a 408
   default_limits:
     requests_per_minute: 60
     tokens_per_minute: 20000

@@ -249,8 +249,15 @@ class AuditSettings(_Strict):
         return _otlp_base_url("checkpoint_otlp_endpoint", v, "/v1/logs")
 
 
+class RequestLimits(_Strict):
+    """Limits on any one request, whoever sends it. Rates are per tenant: default_limits and tenants[].limits."""
+    # For the whole request body, not for each piece of it: sending slowly doesn't extend it.
+    body_read_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+
+
 class GatewayConfig(_Strict):
     max_body_bytes: int = Field(default=1_048_576, gt=0)
+    limits: RequestLimits = RequestLimits()
     default_limits: Limits | None = None
     rate_limit: RateLimitSettings = RateLimitSettings()
     inspection: InspectionSettings = InspectionSettings()

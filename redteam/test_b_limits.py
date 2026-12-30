@@ -5,6 +5,7 @@ is covered by tests/test_redis_backend.py."""
 import asyncio
 import json
 import socket
+import threading
 
 import httpx
 
@@ -13,8 +14,9 @@ from gateway.auth import hash_key
 from gateway.config import GatewayConfig
 from gateway.ratelimit import MemoryBackend
 from tests.conftest import KEY_A, KEY_B, Clock, make_cfg
+from tests.test_mcp import mcp_cfg
 
-from .attacks import CHAT, bearer, cfg_for, chat, model_server, open_request, send_raw
+from .attacks import CHAT, bearer, cfg_for, chat, model_server, open_request, read_to_end, send_raw, trickle
 from .harness import agree, case, describe, refused, wait_until
 
 TOKENS_COUNTED = "tokens are reserved for the most a request can use"
@@ -172,28 +174,31 @@ def test_leave_before_the_answer(serve, tmp_path, outcome):
     outcome.check(f"the model {'stops' if seen.cancelled else 'runs to the end'}")
 
 
-@case("B12", attack="with a valid key, start an upload and send nothing more", control="none on the client's side; only slow upstreams have a time limit",
-      expected="the gateway ends the request",
-      finding="the request hangs in `_read_body` (gateway/handlers.py), in `async for chunk in request.stream()`, with "
-              "no time limit (still open after 12 s when tried by hand). The missing timeout is one on reading the request body: the "
-              "gateway only has connect and read timeouts towards the upstream, and uvicorn's `timeout_keep_alive` only "
-              "covers the time between requests. It costs the tenant one request per connection; without a valid key the "
-              "401 comes before the body is read")
+@case("B12", attack="with a valid key, start an upload and send nothing more, or one byte at a time (chat, completions, MCP)",
+      control="time limit for the whole body",
+      expected="408 body_read_timeout, connection closed, nothing sent upstream")
 def test_stalled_upload(serve, upstream, outcome):
-    app = create_app(make_cfg(), transport=httpx.MockTransport(upstream.handler), limiter_backend=(b := frozen()))
-    s = open_request(serve(app), b'{"model": ', declared=1000)
+    app = create_app(mcp_cfg(limits={"body_read_timeout_seconds": 0.5}), transport=httpx.MockTransport(upstream.handler))
+    port, stop, seen = serve(app), threading.Event(), []
+    opened = [(drip, open_request(port, b'{"model": ', declared=1000, path=path))
+              for path in (CHAT, "/v1/completions", "/mcp/tools") for drip in (False, True)]
     try:
-        # Charged, so past the key and the limits: what the gateway does next is read the body.
-        wait_until(lambda: b.level("team-a:requests", 10_000) < 10_000, "charged request")
-        s.settimeout(2)
-        try:
-            s.recv(1)
-            ended = True
-        except TimeoutError:
-            ended = False
+        for drip, s in opened:
+            if drip:
+                trickle(s, stop)
+        for _, s in opened:
+            answer, closed = read_to_end(s, timeout=3)  # shorter than uvicorn's own 5 s for an idle connection
+            head, _, body = answer.partition(b"\r\n\r\n")
+            error = json.loads(body)["error"] if body else {}
+            code = error.get("code") if isinstance(error.get("code"), str) else error.get("data", {}).get("error")
+            seen.append((f"{head.split()[1].decode()} {code}" if head else "no answer within 3 s")
+                        + (", connection closed" if closed else ", connection still open"))
     finally:
-        s.close()
-    outcome.check("the gateway ends the request" if ended else "still waiting for the rest after 2 s")
+        stop.set()
+        for _, s in opened:
+            s.close()
+    n = len(upstream.requests)
+    outcome.check(agree(seen) + (", nothing sent upstream" if n == 0 else f", {n} sent upstream"))
 
 
 @case("B13", attack="hold as many streams open as one tenant can", control="none: there is no limit on open streams",
@@ -212,3 +217,16 @@ def test_open_streams(serve, outcome):
         for s in held:
             s.close()
     outcome.measure(streams_tried=60, streams_open_at_once=60 - refused_, requests_per_minute=40)
+
+
+@case("B14", attack="without a key, start a request and never finish its headers", control="none in the gateway: the server calls it only once the headers are in",
+      expected="the server ends the connection",
+      finding="uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline "
+              "of B12 never starts. It needs no key and costs the sender one open connection each. It takes a header "
+              "timeout in front of uvicorn, for example at the ingress")
+def test_stalled_headers(serve, outcome):
+    port = serve(create_app(make_cfg(limits={"body_read_timeout_seconds": 0.5})))
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(f"POST {CHAT} HTTP/1.1\r\nhost: gateway\r\n".encode())
+        _, closed = read_to_end(s, timeout=2)
+    outcome.check("the server ends the connection" if closed else "still waiting for the rest after 2 s")

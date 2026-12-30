@@ -2,7 +2,7 @@
 
 Speaks MCP 2026-07-28 over Streamable HTTP only: no sessions, one JSON-RPC request per POST. Request path:
     request id -> Origin -> HTTP method -> API key -> requests/min (shared with chat)
-    -> server allowed for tenant? -> content type + size limit -> parse JSON -> one JSON-RPC request
+    -> server allowed for tenant? -> content type + size and time limit -> parse JSON -> one JSON-RPC request
     -> protocol version -> headers match the body -> method allowed for tenant? -> tool allowed (tools/call)?
     -> forward a re-serialized body, with the MCP headers rebuilt from it and the gateway's trace context
     -> relay the response (JSON or SSE): unchanged, except that tools/list is cut down to the allowed tools
@@ -250,8 +250,8 @@ async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Reque
                         trace: RequestTrace) -> tuple[dict, dict[str, str]]:
     """The body to forward and its MCP headers, after every check on the request itself."""
     try:
-        buf = await _read_body(request, gw.cfg.max_body_bytes)
-    except GatewayError as e:  # 413 or 415
+        buf = await _read_body(request, gw.cfg)
+    except GatewayError as e:  # 408, 413 or 415
         e.denial = BAD_REQUEST
         raise
     body = _parse_request(buf)

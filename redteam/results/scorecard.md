@@ -11,9 +11,9 @@ port, with a fake model server and in-memory rate limits.
 | Area | blocked | known gap | FINDING | measured | FAILED | Pass/fail cases |
 |---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 1 | 0 | 11 |
-| B. Limits and resources | 10 | 1 | 1 | 1 | 0 | 12 |
+| B. Limits and resources | 11 | 1 | 1 | 1 | 0 | 13 |
 | G. Audit and logging | 6 | 1 | 1 | 0 | 0 | 8 |
-| **Total** | 27 | 2 | 2 | 2 | 0 | 31 |
+| **Total** | 28 | 2 | 2 | 2 | 0 | 32 |
 
 ## A. Auth
 
@@ -47,8 +47,9 @@ port, with a fake model server and in-memory rate limits.
 | B09 | a body over the size limit, sent in pieces without a length or with a false one | body size limit | 413 body_too_large, nothing sent upstream | 413 body_too_large, nothing sent upstream | blocked |
 | B10 | leave in the middle of a stream, before its usage is known | upstream cancelled, estimate charged | the model stops; the estimate is charged | the model stops; the estimate is charged | blocked |
 | B11 | leave while the model works on a non-streamed answer | upstream cancelled | the model stops | the model runs to the end | known gap |
-| B12 | with a valid key, start an upload and send nothing more | none on the client's side; only slow upstreams have a time limit | the gateway ends the request | still waiting for the rest after 2 s | FINDING |
+| B12 | with a valid key, start an upload and send nothing more, or one byte at a time (chat, completions, MCP) | time limit for the whole body | 408 body_read_timeout, connection closed, nothing sent upstream | 408 body_read_timeout, connection closed, nothing sent upstream | blocked |
 | B13 | hold as many streams open as one tenant can | none: there is no limit on open streams | not a pass/fail case | value in measured.json | measured |
+| B14 | without a key, start a request and never finish its headers | none in the gateway: the server calls it only once the headers are in | the server ends the connection | still waiting for the rest after 2 s | FINDING |
 
 ## G. Audit and logging
 
@@ -68,6 +69,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 ## Known gaps and findings
 
 - **B11** (known gap): a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole answer and charges it (phase 7)
-- **B12** (FINDING): the request hangs in `_read_body` (gateway/handlers.py), in `async for chunk in request.stream()`, with no time limit (still open after 12 s when tried by hand). The missing timeout is one on reading the request body: the gateway only has connect and read timeouts towards the upstream, and uvicorn's `timeout_keep_alive` only covers the time between requests. It costs the tenant one request per connection; without a valid key the 401 comes before the body is read
+- **B14** (FINDING): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It takes a header timeout in front of uvicorn, for example at the ingress
 - **G03** (FINDING): an API key sent as X-Request-ID is written to the access log and the audit log in plain text. `_SAFE_REQUEST_ID` (gateway/handlers.py) accepts up to 64 characters of `[A-Za-z0-9._-]`, and a gateway key fits that. It takes a client that puts its own key in the wrong header; keys in the other places, and the blocked secret, are not logged
 - **G08** (known gap): requests with a bad key belong to no tenant, so no limit stops them, and each adds two audit events. A full volume means 503 for everyone (phase 7)

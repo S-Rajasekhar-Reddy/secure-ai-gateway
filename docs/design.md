@@ -49,7 +49,9 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
 2. Authenticate `Authorization: Bearer sk-gw-…` → tenant (401 otherwise).
 3. Requests per minute (429), checked before the body is read so floods are refused cheaply.
 4. Require `Content-Type: application/json` (415) and enforce the body limit (413), both from the
-   declared length and while streaming the body in.
+   declared length and while streaming the body in. The whole body must arrive within
+   `limits.body_read_timeout_seconds` (default 30), or the caller gets 408 `body_read_timeout` and the connection is
+   closed. It is one deadline for the whole body, so sending it a byte at a time doesn't extend it.
 5. Parse JSON; require an object with a string `model` (400). Numbers with more digits, or nesting deeper, than
    Python's parser accepts are also a 400.
 6. Authorize: the model must be in the tenant's list (404, same response as an unknown model).
@@ -113,6 +115,7 @@ doesn't stop the model: it waits for the answer, charges its real usage and reco
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Per-IP limits at the ingress; `on_write_error: open` | Open: ingress limits off by default, no rotation |
+| Denial of service | Uploads that never finish, or trickle in | One deadline for the whole body → 408, connection closed. Not covered: headers that never finish (needs a timeout at the ingress) | Phase 7 |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP permission policies per server, method and tool | v0.1 models; MCP servers, methods and tools built in Phase 6 |
 | Tampering | MCP headers that name one tool while the body calls another | Headers must match the body; the ones sent on are rebuilt from the body | Phase 6 |
@@ -317,14 +320,14 @@ results table.
 
 - **What it records:** security decisions and outcomes, not content. Every request to `/v1/models` and the
   completion endpoints ends in one `request.completed` event (the facts of its access-log line). Before it comes one
-  event per decision: `auth.denied`, `model.denied`, `ratelimit.denied`, `inspection.input` and
+  event per decision: `auth.denied`, `request.denied` (the body took too long to arrive), `model.denied`, `ratelimit.denied`, `inspection.input` and
   `inspection.output` (block, redact or flag), `injection.input` (flag or block), `upstream.failed`. Other
   refusals (bad JSON, `max_tokens` too large) are only in `request.completed`.
 - **MCP requests** also end in one `request.completed`, with `server`, `method` and `outcome` (`relayed`, `refused`,
   `upstream_failed`, `client_disconnected` or `error`). Every refusal has a denial event before it: `auth.denied`
   and `ratelimit.denied` as for chat, and `mcp.denied` for the rest, with `reason` one of `origin`,
   `unknown_server`, `version`, `header_mismatch`, `method_denied`, `tool_denied` or `bad_request` (not POST, wrong
-  media type, too large, not one valid JSON-RPC request) and the exact code in `error`.
+  media type, too large, too slow, not one valid JSON-RPC request) and the exact code in `error`.
 - **MCP tools:** an allowed call writes `mcp.tool.allowed` before it is forwarded, a denied one `mcp.denied` with
   reason `tool_denied`; both have `tool_rule`, the rule that decided (`allow:read_*`, `deny:delete_*`, `default` for no
   rule, `invalid_name`). A filtered list writes `mcp.tools.listed` with `tools_shown` and `tools_hidden`: hidden tools

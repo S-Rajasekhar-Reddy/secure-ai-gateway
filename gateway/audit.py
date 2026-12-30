@@ -56,6 +56,7 @@ _REFUSALS = {
     "invalid_auth_scheme": "auth.denied",
     "invalid_api_key": "auth.denied",
     "model_not_found": "model.denied",
+    "body_read_timeout": "request.denied",
     "requests_rate_limit_exceeded": "ratelimit.denied",
     "tokens_rate_limit_exceeded": "ratelimit.denied",
     "request_exceeds_token_limit": "ratelimit.denied",

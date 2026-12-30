@@ -10,6 +10,10 @@
 
 max_body_bytes: 1048576   # 1 MiB
 
+# For every request, whoever sends it. Rates per tenant are in default_limits.
+limits:
+  body_read_timeout_seconds: 30   # for the whole body; a slower upload gets a 408
+
 # Limits for tenants that don't set their own. Every tenant must end up with both limits.
 default_limits:
   requests_per_minute: 60

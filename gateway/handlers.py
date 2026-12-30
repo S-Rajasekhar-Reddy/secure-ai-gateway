@@ -4,7 +4,7 @@ Handlers depend only on Starlette types (FastAPI is built on Starlette), so the 
 mounted by the FastAPI app in `app.py` and by a plain Starlette app in `asgi.py`.
 
 Request path for /v1/chat/completions and /v1/completions:
-    request id -> API key -> requests/min -> content type + size limit -> parse JSON
+    request id -> API key -> requests/min -> content type + size and time limit -> parse JSON
     -> model allowed for tenant? -> max_tokens policy -> content inspection (secrets/PII)
     -> tokens/min (reserve estimate)
     -> route to upstream -> forward a re-serialized body with fresh headers
@@ -146,7 +146,8 @@ def _access_log(**fields) -> None:
     log.info(json.dumps(fields, separators=(",", ":")))
 
 
-async def _read_body(request: Request, limit: int) -> bytearray:
+async def _read_body(request: Request, cfg: GatewayConfig) -> bytearray:
+    limit = cfg.max_body_bytes
     ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if ctype != "application/json":
         raise GatewayError(415, "unsupported_media_type", "Content-Type must be application/json.")
@@ -154,15 +155,20 @@ async def _read_body(request: Request, limit: int) -> bytearray:
     if declared is not None and declared.isdigit() and int(declared) > limit:
         raise GatewayError(413, "body_too_large", f"Request body exceeds {limit} bytes.")
     buf = bytearray()
-    async for chunk in request.stream():  # also enforces the limit when Content-Length is absent or wrong
-        buf += chunk
-        if len(buf) > limit:
-            raise GatewayError(413, "body_too_large", f"Request body exceeds {limit} bytes.")
-    return buf
+    timeout = cfg.limits.body_read_timeout_seconds
+    with anyio.move_on_after(timeout):
+        async for chunk in request.stream():  # also enforces the limit when Content-Length is absent or wrong
+            buf += chunk
+            if len(buf) > limit:
+                raise GatewayError(413, "body_too_large", f"Request body exceeds {limit} bytes.")
+        return buf
+    # `close`, because the server would otherwise keep the connection for as long as the rest trickles in.
+    raise GatewayError(408, "body_read_timeout", f"The request body did not arrive within {timeout:g} seconds.",
+                       headers={"connection": "close"})
 
 
-async def _read_json_body(request: Request, limit: int) -> dict:
-    buf = await _read_body(request, limit)
+async def _read_json_body(request: Request, cfg: GatewayConfig) -> dict:
+    buf = await _read_body(request, cfg)
     try:
         body = json.loads(buf)
     except (ValueError, RecursionError):  # also bad UTF-8, too many digits, too deeply nested
@@ -500,7 +506,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         # Requests/min first, before reading the body: floods are refused without parsing anything.
         with trace.span("ratelimit.requests"):
             rl_headers.update(await gw.limiter.check_requests(tenant.name))
-        body = await _read_json_body(request, gw.cfg.max_body_bytes)
+        body = await _read_json_body(request, gw.cfg)
         model = _authorize_model(gw, tenant, body)
         fields["model"] = model
         route = gw.cfg.models[model]
