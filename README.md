@@ -9,8 +9,8 @@ container image plus Helm chart that runs it on k3s next to my
 [vLLM platform](https://github.com/S-Rajasekhar-Reddy/llm-inference-platform).
 Phase 5 built (20 Dec): secret and PII inspection of requests and model output, and prompt-injection
 heuristics, all measured (below and in [evals/results](evals/results)).
-Phase 6 in progress: OpenTelemetry traces and the audit log are built. The MCP proxy's core is built
-and unit-tested, but has no per-tool rules yet and hasn't been run on k3s or against a real MCP server.
+Phase 6 in progress: OpenTelemetry traces and the audit log are built. The MCP proxy with per-tenant tool rules
+is built and tested locally with the official Python SDK's client and server; it hasn't been run on k3s yet.
 
 Design and threat model: [docs/design.md](docs/design.md).
 
@@ -60,10 +60,13 @@ Design and threat model: [docs/design.md](docs/design.md).
   in the [design](docs/design.md).
 - **MCP proxy (in progress, off unless configured):** `POST /mcp/<server>` in front of MCP servers, protocol revision
   2026-07-28 only. Same keys and requests-per-minute limit as chat. A tenant reaches only the servers and methods
-  listed for it (default: `server/discover` and `tools/list`). The version, method and tool name in the headers must
+  listed for it, and by default no tools. The version, method and tool name in the headers must
   match the body, and the headers sent on are rebuilt from it. Requests with an `Origin` that isn't listed are
-  refused first. JSON and SSE responses pass through unchanged. Every refusal is in the audit log with its reason.
-  Not yet: rules per tool, so allowing `tools/call` allows every tool on that server.
+  refused first. Every refusal is in the audit log with its reason.
+- **MCP tool rules:** allow and deny lists per tenant and server (exact names or `prefix*`). Deny wins, and a tool no
+  rule names is denied. `tools/list` shows a tenant only its own tools; calling another one gets a JSON-RPC error
+  (`-31403`) and an audit event with the tenant, server, rule and tool (a name no rule mentions is logged as a hash).
+  Tool arguments and results are not inspected.
 
 ## Roadmap
 
@@ -139,7 +142,8 @@ Optional, off by default:
 gateway/config.py     config schema and validation (upstreams, models, MCP servers, tenants)
 gateway/auth.py       API-key authentication
 gateway/handlers.py   request handling, streaming proxy, token settling
-gateway/mcp.py        MCP proxy: checks, forwarding, JSON and SSE pass-through
+gateway/mcp.py        MCP proxy: checks, forwarding, JSON and SSE relay
+gateway/mcp_tools.py  MCP tool rules: who may see and call what, filtered tools/list
 gateway/routes.py     every path the gateway serves
 gateway/ratelimit.py  per-tenant token buckets (requests/min, tokens/min)
 gateway/detectors.py  secret and PII detectors (regexes + checksums), redaction
@@ -153,6 +157,7 @@ evals/                detector evals: seeded PII/secret set, deepset injection s
 tests/                unit and proxy tests (fake upstream; real redis-server if installed)
 scripts/live_check.py OpenAI SDK check against a running gateway (auth, limits, streaming)
 scripts/live_check_inspection.py  same, for input and output inspection
+scripts/live_check_mcp.py  MCP SDK client check of the tool rules, against deploy/mcp-demo/server.py
 charts/               Helm chart (k3s); Dockerfile builds the image
 docs/design.md        design, threat model, decisions, plan
 ```

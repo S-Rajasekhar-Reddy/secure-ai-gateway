@@ -128,6 +128,12 @@ def test_denied_by_a_deny_rule(mcp, upstream, tmp_path, name, rule):
     check_denied(post(mcp, call(name), as_b(call(name))), upstream, tmp_path, rule, tool=name)
 
 
+@pytest.mark.parametrize("rules_b", [{"deny": ["drop_table"]}, {"deny": ["drop_*"]}, {"allow": ["drop_*"]}])
+def test_any_tenants_rule_makes_a_name_loggable(make_client, upstream, tmp_path, rules_b):
+    client = make_client(tools_cfg(tmp_path, b=rules_b))
+    check_denied(post(client, call("drop_table")), upstream, tmp_path, "default", tool="drop_table")  # as team-a
+
+
 @pytest.mark.parametrize("name", ["sk-made-up-by-the-caller", "Delete_everything", "other_tool"])
 def test_denied_tool_no_rule_names_is_a_hash(mcp, upstream, tmp_path, caplog, name):
     """`other_tool` has a rule, but for another server."""

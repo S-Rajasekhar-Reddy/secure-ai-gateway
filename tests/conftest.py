@@ -1,8 +1,12 @@
 import importlib.util
 import json
+import socket
+import threading
+import time
 
 import httpx
 import pytest
+import uvicorn
 from starlette.testclient import TestClient
 
 from gateway.auth import hash_key
@@ -158,13 +162,34 @@ def client(make_client):
     return make_client()
 
 
+@pytest.fixture
+def serve():
+    """serve(app) -> port: the app on a real uvicorn, in a thread."""
+    running = []
+
+    def start(app):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", timeout_graceful_shutdown=2))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        running.append((server, thread))
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert server.started
+        return sock.getsockname()[1]
+    yield start
+    for server, thread in reversed(running):
+        server.should_exit = True
+        thread.join(5)
+
+
 @pytest.fixture(scope="session")
 def redis_port():
     """A throwaway redis-server for the session (skipped if redis-server isn't installed)."""
     import shutil
-    import socket
     import subprocess
-    import time
 
     exe = shutil.which("redis-server")
     if not exe:

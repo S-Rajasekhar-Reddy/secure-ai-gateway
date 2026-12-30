@@ -55,8 +55,7 @@ inspection:
 #   checkpoint_otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318   # base URL, no /v1/logs
 #   checkpoint_every: 100            # events between checkpoints
 
-# MCP proxy (phase 6): POST /mcp/<server name>, MCP 2026-07-28 only. Clients use their gateway key. Not deployed or
-# tested against a real MCP server yet.
+# MCP proxy (phase 6): POST /mcp/<server name>, MCP 2026-07-28 only. Clients use their gateway key. Not deployed yet.
 # mcp:
 #   allowed_origins: []              # browser origins that may call it, exact match; empty = none
 #   servers:
@@ -92,5 +91,7 @@ tenants:
     #   output: {secrets: block}
     # mcp:                     # MCP servers this tenant may use; not listed = no access
     #   demo-tools:
-    #     methods: [server/discover, tools/list]   # this is the default. Adding tools/call allows EVERY tool on
-    #                                              # the server: there are no per-tool rules yet.
+    #     methods: [server/discover, tools/list, tools/call]   # this is the default
+    #     tools:                 # exact names or prefix*, case-sensitive; default: no tools
+    #       allow: [echo, "read_*"]
+    #       deny: ["read_secret*"]   # wins over allow

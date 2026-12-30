@@ -4,13 +4,11 @@ import base64
 import json
 import logging
 import random
-import socket
 import threading
 import time
 
 import httpx
 import pytest
-import uvicorn
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import ValidationError
 from starlette.applications import Starlette
@@ -614,29 +612,6 @@ def test_upstream_that_breaks_mid_stream(tmp_path):
     assert allowed["event"] == "mcp.tool.allowed"
     assert (e["outcome"], e["decision"], e["error"]) == ("upstream_failed", "error", "upstream_stream_ReadError")
     assert body.closed
-
-
-@pytest.fixture
-def serve():
-    """serve(app) -> port: the app on a real uvicorn, in a thread."""
-    running = []
-
-    def start(app):
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", timeout_graceful_shutdown=2))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        running.append((server, thread))
-        deadline = time.monotonic() + 5
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert server.started
-        return sock.getsockname()[1]
-    yield start
-    for server, thread in reversed(running):
-        server.should_exit = True
-        thread.join(5)
 
 
 def test_sse_over_real_connections(serve, tmp_path):
