@@ -47,6 +47,7 @@ _EXPORT_TIMEOUT_S = 2.0
 _SHUTDOWN_TIMEOUT_S = 3.0
 
 _W3C = TraceContextTextMapPropagator()
+_MAX_TRACEPARENT = 256  # today's version is 55 characters
 
 # Access-log field -> attribute on gateway.request. Only fields listed here reach the span.
 _REQUEST_ATTRIBUTES = {
@@ -79,16 +80,24 @@ class RequestTrace:
         self._tracer = tracer
         self._open: list[ot.Span] = []
         self._ended = False
-        # Only `traceparent` is read: `tracestate` is free text chosen by the caller.
-        caller = ot.get_current_span(
-            _W3C.extract({"traceparent": headers.get("traceparent", "")}, context=Context())).get_span_context()
-        self.root = tracer.start_span(
-            "gateway.request", context=Context(), kind=ot.SpanKind.SERVER,
-            links=[ot.Link(caller, {"gateway.link": "client"})] if caller.is_valid else None)
+        self._linked: set[tuple[int, int]] = set()
+        self.root = tracer.start_span("gateway.request", context=Context(), kind=ot.SpanKind.SERVER)
+        self.link_client(headers.get("traceparent"))
         self._parent = ot.set_span_in_context(self.root, Context())
         ctx = self.root.get_span_context()
         # Set only if the trace is recorded, so an id in a response or log line can be looked up.
         self.trace_id = f"{ctx.trace_id:032x}" if ctx.is_valid and ctx.trace_flags.sampled else None
+
+    def link_client(self, traceparent: object) -> None:
+        """Link the span a caller's `traceparent` names. Ignored unless valid; the same span is linked once.
+        Only `traceparent` is read: `tracestate` and `baggage` are free text chosen by the caller."""
+        if not isinstance(traceparent, str) or len(traceparent) > _MAX_TRACEPARENT:
+            return
+        caller = ot.get_current_span(
+            _W3C.extract({"traceparent": traceparent}, context=Context())).get_span_context()
+        if caller.is_valid and (key := (caller.trace_id, caller.span_id)) not in self._linked:
+            self._linked.add(key)
+            self.root.add_link(caller, {"gateway.link": "client"})
 
     def open(self, name: str, kind: ot.SpanKind = ot.SpanKind.INTERNAL) -> ot.Span:
         """Start a child of gateway.request that outlives the current block. Finish it with close()."""
@@ -137,8 +146,9 @@ class RequestTrace:
                 self.root.set_attribute(attribute, value)
         status = fields.get("status")
         # A stream that broke after a 200 was sent has an error but keeps its status; so does a failure whose
-        # client had already left (499).
-        if (isinstance(status, int) and status >= 500) or (status in (200, 499) and "error" in fields):
+        # client had already left (499). A denied MCP tool call is a refusal inside a 200.
+        broken = status in (200, 499) and "error" in fields and fields.get("outcome") != "refused"
+        if (isinstance(status, int) and status >= 500) or broken:
             self.root.set_status(ot.StatusCode.ERROR)
         self.root.end()
 

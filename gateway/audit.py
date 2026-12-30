@@ -14,7 +14,8 @@ lost, and requests are unaffected.
 
 Rules (docs/design.md, phase 6):
   - Events hold ids, names from the gateway's own config (and MCP's own method names), codes, counts and
-    timings. Never prompts, completions, matched values, keys or a name the caller made up.
+    timings. Never prompts, completions, matched values, keys or a name the caller made up. A called MCP tool is
+    named only if a configured rule matches it (mcp_tools.log_fields).
   - A refusal is written before it is returned. If it can't be, the caller gets a 503 instead
     (on_write_error: closed) and the number of lost events is recorded once writing works again.
 
@@ -64,7 +65,8 @@ _REFUSALS = {
     "upstream_error": "upstream.failed",
 }
 # Which request the event belongs to.
-_CONTEXT = ("request_id", "trace_id", "tenant", "model", "server", "method")
+_CONTEXT = ("request_id", "trace_id", "tenant", "model", "server", "method",
+            "tool", "tool_ref", "tool_sha256_prefix", "tool_length", "tool_rule")
 
 
 def canonical(obj: Mapping) -> bytes:
@@ -236,6 +238,16 @@ class AuditLog:
                 "injection_score": fields["injection_score"], "injection_rules": fields["injection_rules"]}) and written
         return written
 
+    def tool_allowed(self, fields: Mapping) -> bool:
+        """An MCP tool call that is about to be forwarded."""
+        return self.record("mcp.tool.allowed", {**_context(fields), "decision": "allow"})
+
+    def tools_listed(self, fields: Mapping) -> bool:
+        """A tool list cut down to what the tenant may use: hidden tools are counted, not named."""
+        return self.record("mcp.tools.listed", {**_context(fields), "decision": "allow",
+                                                "tools_shown": fields["tools_shown"],
+                                                "tools_hidden": fields["tools_hidden"]})
+
     def completed(self, fields: Mapping) -> bool:
         """The end of a request: the same facts as its access-log line."""
         error = fields.get("error")
@@ -245,7 +257,9 @@ class AuditLog:
         else:  # a stream that broke keeps its status 200
             # 499 (the client left) isn't a refusal either.
             status = fields.get("status", 500)
-            decision = "deny" if 400 <= status < 500 and status != 499 else "error"
+            # A denied MCP tool call is a refusal inside a 200.
+            refused = 400 <= status < 500 and status != 499 or status == 200 and outcome == "refused"
+            decision = "deny" if refused else "error"
         return self.record("request.completed", {**fields, "decision": decision,
                                                  "reason": error or (outcome if outcome == CLIENT_LEFT else None)})
 

@@ -14,6 +14,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+# One MCP tool, or every tool whose name starts with what comes before the `*`.
+_TOOL_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,128}\*?|\*")
 _MCP_SERVER_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _ORIGIN = re.compile(r"https?://[a-z0-9.\-\[\]:]+")
 
@@ -150,10 +152,25 @@ class McpSettings(_Strict):
         return v
 
 
+class ToolRules(_Strict):
+    """Tools by exact name or `prefix*` (`*` alone = all), case-sensitive. Deny wins; a tool in neither is denied."""
+    allow: list[str] = []
+    deny: list[str] = []
+
+    @field_validator("allow", "deny")
+    @classmethod
+    def _patterns(cls, v: list[str]) -> list[str]:
+        for p in v:
+            if not _TOOL_PATTERN.fullmatch(p):
+                raise ValueError(f"tool rule {p!r} must be a tool name (letters, digits, `.`, `_`, `-`; at most 128) "
+                                 "with an optional `*` at the end")
+        return v
+
+
 class McpAccess(_Strict):
-    """What a tenant may do on one MCP server. tools/call is not in the defaults: there are no per-tool rules
-    yet, so allowing it allows every tool on the server."""
-    methods: list[McpMethod] = Field(default=["server/discover", "tools/list"], min_length=1)
+    """What a tenant may do on one MCP server. Without tool rules it can list and call no tools."""
+    methods: list[McpMethod] = Field(default=["server/discover", "tools/list", "tools/call"], min_length=1)
+    tools: ToolRules = ToolRules()
 
 
 class Tenant(_Strict):

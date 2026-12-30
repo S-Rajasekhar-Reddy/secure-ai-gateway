@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "httpx2",          # Starlette's TestClient; the gateway itself uses httpx
+  "mcp>=2.4,<3",     # the test MCP server (deploy/mcp-demo) and scripts/live_check_mcp.py; not in the image
   "openai",          # scripts/live_check*.py
   "pytest>=8",
   "setuptools>=69",  # builds the editable install without fetching an unlocked copy

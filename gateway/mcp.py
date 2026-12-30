@@ -3,17 +3,17 @@
 Speaks MCP 2026-07-28 over Streamable HTTP only: no sessions, one JSON-RPC request per POST. Request path:
     request id -> Origin -> HTTP method -> API key -> requests/min (shared with chat)
     -> server allowed for tenant? -> content type + size limit -> parse JSON -> one JSON-RPC request
-    -> protocol version -> headers match the body -> method allowed for tenant?
-    -> forward a re-serialized body, with the MCP headers rebuilt from it
-    -> relay the response (JSON or SSE) unchanged
+    -> protocol version -> headers match the body -> method allowed for tenant? -> tool allowed (tools/call)?
+    -> forward a re-serialized body, with the MCP headers rebuilt from it and the gateway's trace context
+    -> relay the response (JSON or SSE): unchanged, except that tools/list is cut down to the allowed tools
 
 MCP repeats the version, method and tool name in headers so that proxies can act on them. A server that trusts
 the body while a proxy trusts the headers can be tricked, so the two must agree here, and what is sent on is
 derived from the body alone.
 
 Every refusal is an `mcp.denied` audit event with one of the reasons below (a bad key and a rate limit keep their
-own events, auth.denied and ratelimit.denied); every request ends in `request.completed`. Tool names, arguments
-and results are not logged or audited.
+own events, auth.denied and ratelimit.denied); every request ends in `request.completed`. Tool arguments and
+results are not logged or audited, and a tool's name only if a configured rule names it (mcp_tools.log_fields).
 """
 from __future__ import annotations
 
@@ -33,10 +33,13 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 
 from .audit import CLIENT_LEFT
-from .config import McpMethod, Tenant
+from .audit import unavailable as audit_unavailable
+from .config import McpMethod, Tenant, ToolRules
 from .errors import GatewayError, RpcError
 from .handlers import (_CLOSE_TIMEOUT_S, _HIDE_UPSTREAM_STATUS, _NO_RESPONSE, Gateway, _finish, _read_body,
                        _RelayedResponse, _request_ids, errlog)
+from .mcp_tools import (ListCounts, OutcomeWatcher, Unreadable, decide, filter_list_events, filter_list_json,
+                        log_fields)
 from .tracing import RequestTrace, upstream_failed
 
 PROTOCOL_VERSION = "2026-07-28"
@@ -51,6 +54,7 @@ UNKNOWN_SERVER = "unknown_server"
 VERSION = "version"
 HEADER_MISMATCH = "header_mismatch"
 METHOD_DENIED = "method_denied"
+TOOL_DENIED = "tool_denied"
 BAD_REQUEST = "bad_request"
 
 # JSON-RPC and MCP error codes.
@@ -60,7 +64,12 @@ _METHOD_NOT_FOUND = -32601
 _INVALID_PARAMS = -32602
 _HEADER_MISMATCH = -32020
 _UNSUPPORTED_VERSION = -32022
+_INTERNAL_ERROR = -32603
+# The gateway's own. The spec wants new codes outside -32768..-32000, and no official SDK uses this one
+# (docs/design.md, Decisions).
+TOOL_NOT_PERMITTED = -31403
 
+_TRACE_CONTEXT_KEYS = frozenset({"traceparent", "tracestate", "baggage"})
 _PASS_BACK = ("content-type", "cache-control", "x-accel-buffering")
 _B64_PREFIX, _B64_SUFFIX = "=?base64?", "?="
 # A header value that needs no encoding: printable ASCII without a space at either end.
@@ -234,8 +243,8 @@ async def proxy_mcp(request: Request) -> Response:
     return response
 
 
-async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Request,
-                        fields: dict) -> tuple[bytes, dict[str, str]]:
+async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Request, fields: dict,
+                        trace: RequestTrace) -> tuple[dict, dict[str, str]]:
     """The body to forward and its MCP headers, after every check on the request itself."""
     try:
         buf = await _read_body(request, gw.cfg.max_body_bytes)
@@ -248,11 +257,32 @@ async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Reque
         fields["method"] = method
     _check_version_header(request, body["id"])
     headers = _check_headers(request, body)
-    if method not in tenant.mcp[server].methods:
+    trace.link_client(body["params"]["_meta"].get("traceparent"))  # where MCP clients put it
+    access = tenant.mcp[server]
+    if method not in access.methods:
         # The same answer as for a method that doesn't exist.
         raise RpcError(404, "method_not_allowed", _METHOD_NOT_FOUND, "Method not found", denial=METHOD_DENIED,
                        rpc_id=body["id"])
-    return _serialize(body), headers
+    _serialize(body)  # refuses what can't be sent on, before the call is recorded as allowed
+    if method == "tools/call":
+        name = body["params"]["name"]
+        allowed, rule = decide(access.tools, name)
+        fields.update(log_fields(gw.cfg, server, name), tool_rule=rule)
+        if not allowed:
+            # Inside a 200, so that MCP clients hand it to the agent. The same for a tool that doesn't exist.
+            raise RpcError(200, "tool_not_permitted", TOOL_NOT_PERMITTED, "Tool not permitted", denial=TOOL_DENIED,
+                           rpc_id=body["id"])
+        if not gw.audit.tool_allowed(fields) and gw.audit.fail_closed:
+            raise audit_unavailable()
+    return body, headers
+
+
+def _set_trace_context(body: dict, trace_headers: dict[str, str]) -> None:
+    """The gateway's trace context in place of the caller's, however that is spelled."""
+    meta = body["params"]["_meta"]
+    for key in [k for k in meta if k.casefold() in _TRACE_CONTEXT_KEYS]:
+        del meta[key]
+    meta.update(trace_headers)
 
 
 async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) -> Response:
@@ -283,11 +313,14 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
                 raise GatewayError(404, "mcp_server_not_found",
                                    "This MCP server does not exist or is not available to this key.",
                                    denial=UNKNOWN_SERVER)
-            payload, mcp_headers = await _checked_body(gw, tenant, server, request, fields)
+            body, mcp_headers = await _checked_body(gw, tenant, server, request, fields, trace)
         up_span = trace.open("upstream", SpanKind.CLIENT)
         up_span.set_attribute("gateway.upstream", server)
         try:
-            upstream = await _send(gw, server, payload, mcp_headers, request, rid, trace, up_span)
+            upstream = await _send(gw, server, body, mcp_headers, request, rid, trace, up_span)
+            whole = None
+            if body["method"] == "tools/list" and not _is_stream(upstream):
+                whole = await _filtered_list(gw, upstream, tenant.mcp[server].tools, fields)
         except GatewayError as e:
             upstream_failed(up_span, e.code)
             trace.close(up_span)
@@ -301,15 +334,60 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         if e.status != 429:
             e.headers = {**rl_headers, **e.headers}
         return e.response(rid)
-    return _relay(gw, trace, up_span, upstream, rid, fields, rl_headers, elapsed_ms)
+    if whole is None:
+        return _relay(gw, trace, up_span, upstream, rid, fields, rl_headers, elapsed_ms, body,
+                      tenant.mcp[server].tools)
+    trace.close(up_span)
+    fields.update(status=upstream.status_code, stream=False, outcome="relayed", bytes_out=len(whole),
+                  latency_ms=elapsed_ms())
+    if e := _finish(gw, trace, fields):
+        return e.response(rid)
+    return Response(whole, upstream.status_code, {**rl_headers, **_LIST_HEADERS, "x-request-id": rid},
+                    media_type="application/json")
 
 
-async def _send(gw: Gateway, server: str, payload: bytes, mcp_headers: dict[str, str], request: Request, rid: str,
+def _is_stream(upstream: httpx.Response) -> bool:
+    return upstream.headers.get("content-type", "").lower().startswith("text/event-stream")
+
+
+# A filtered list is one tenant's: the upstream's own Cache-Control was written for the whole list.
+_LIST_HEADERS = {"cache-control": "private, no-store"}
+
+
+def _record_list(gw: Gateway, fields: dict, counts: ListCounts) -> None:
+    fields.update(tools_shown=counts.shown, tools_hidden=counts.hidden)
+    if not gw.audit.tools_listed(fields) and gw.audit.fail_closed:
+        raise audit_unavailable()
+
+
+async def _filtered_list(gw: Gateway, upstream: httpx.Response, rules: ToolRules, fields: dict) -> bytes:
+    """A JSON answer to tools/list, read whole and filtered before anything is sent."""
+    try:
+        body, counts = await filter_list_json(upstream.aiter_bytes(), rules)
+    except Unreadable:
+        raise GatewayError(502, "upstream_error", "The MCP server returned an unusable tool list.",
+                           log_fields={"upstream_status": upstream.status_code}) from None
+    except httpx.TimeoutException:
+        raise GatewayError(504, "upstream_timeout", "The MCP server timed out.") from None
+    except httpx.HTTPError:
+        raise GatewayError(502, "upstream_unavailable", "The MCP server is unavailable.") from None
+    finally:
+        with anyio.move_on_after(_CLOSE_TIMEOUT_S, shield=True), suppress(httpx.HTTPError):
+            await upstream.aclose()
+    if counts is not None:
+        _record_list(gw, fields, counts)
+    return body
+
+
+async def _send(gw: Gateway, server: str, body: dict, mcp_headers: dict[str, str], request: Request, rid: str,
                 trace: RequestTrace, up_span: Span) -> httpx.Response:
     """Forward the request; returns once the response headers are in. Raises GatewayError if the server can't be
     reached or its answer must not be passed on."""
+    trace_headers = trace.headers_for(up_span)
+    _set_trace_context(body, trace_headers)
+    payload = _serialize(body)
     headers = {**mcp_headers, "content-type": "application/json", "accept-encoding": "identity",
-               "x-request-id": rid, **trace.headers_for(up_span)}
+               "x-request-id": rid, **trace_headers}
     # As sent, in bytes: Mcp-Param-* repeat tool arguments, and only the server knows which, so it checks them.
     passed = [(k, v) for k, v in request.headers.raw if k == b"accept" or k.startswith(b"mcp-param-")]
     client = gw.mcp_clients[server]
@@ -335,13 +413,18 @@ async def _send(gw: Gateway, server: str, payload: bytes, mcp_headers: dict[str,
 
 
 def _relay(gw: Gateway, trace: RequestTrace, up_span: Span, upstream: httpx.Response, rid: str, fields: dict,
-           rl_headers: dict[str, str], elapsed_ms) -> Response:
-    """Pass the response on as it arrives, byte for byte. For SSE a client that leaves cancels the request
-    (MCP's rule), which closing the upstream tells the server."""
+           rl_headers: dict[str, str], elapsed_ms, body: dict, rules: ToolRules) -> Response:
+    """Pass the response on as it arrives: byte for byte, except that a streamed tools/list is filtered event by
+    event. For SSE a client that leaves cancels the request (MCP's rule), which closing the upstream tells the
+    server."""
     status = upstream.status_code
-    stream = upstream.headers.get("content-type", "").lower().startswith("text/event-stream")
+    stream = _is_stream(upstream)
+    watcher = OutcomeWatcher(stream) if body["method"] == "tools/call" else None
+    listing = body["method"] == "tools/list"
     fields.update(status=status, stream=stream, upstream_ttfb_ms=elapsed_ms(), outcome="relayed")
     headers = {k: v for k in _PASS_BACK if (v := upstream.headers.get(k))}
+    if listing:
+        headers.update(_LIST_HEADERS)
     headers.update(rl_headers)
     headers["x-request-id"] = rid
     sent = 0
@@ -365,14 +448,35 @@ def _relay(gw: Gateway, trace: RequestTrace, up_span: Span, upstream: httpx.Resp
         with anyio.CancelScope(shield=True):
             trace.close(up_span)
             fields.update(bytes_out=0 if unsent else sent, latency_ms=elapsed_ms())
+            if watcher is not None:
+                fields["tool_outcome"] = watcher.result()
             _finish(gw, trace, fields, sent=True)
             with anyio.move_on_after(_CLOSE_TIMEOUT_S), suppress(httpx.HTTPError):
                 await upstream.aclose()
 
+    async def filtered() -> AsyncIterator[bytes]:
+        """The 200 is already sent, so a list that can't be passed on ends the stream with a JSON-RPC error."""
+        try:
+            async for event in filter_list_events(upstream.aiter_bytes(), rules,
+                                                  lambda counts: _record_list(gw, fields, counts)):
+                yield event
+            return
+        except Unreadable:
+            message = "The MCP server returned an unusable tool list."
+            fields.update(error="upstream_error", outcome="upstream_failed")
+            upstream_failed(up_span, "upstream_error")
+        except GatewayError as e:  # the audit log can't be written
+            message = e.message
+            fields.update(error=e.code, outcome="error")
+        error = {"jsonrpc": "2.0", "id": body["id"], "error": {"code": _INTERNAL_ERROR, "message": message}}
+        yield b"event: message\ndata: " + json.dumps(error).encode() + b"\n\n"
+
     async def relay() -> AsyncIterator[bytes]:
         nonlocal sent, relayed
         try:
-            async for chunk in upstream.aiter_bytes():
+            async for chunk in filtered() if listing else upstream.aiter_bytes():
+                if watcher is not None:
+                    watcher.feed(chunk)
                 sent += len(chunk)
                 yield chunk
             relayed = True

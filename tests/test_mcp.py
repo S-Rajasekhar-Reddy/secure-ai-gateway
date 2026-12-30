@@ -30,10 +30,11 @@ SERVERS = {"tools": {"url": "http://mcp-ok:9000/mcp"}, "other": {"url": "http://
                                                               "err404", "err429html")}}
 
 
-def mcp_cfg(tmp_path=None, *, methods=None, servers=SERVERS, **overrides):
-    """team-a may use every server but `other`; team-b may use none."""
+def mcp_cfg(tmp_path=None, *, methods=None, servers=SERVERS, tools=None, **overrides):
+    """team-a may use every server but `other`; team-b may use none. Tool rules: tests/test_mcp_tools.py."""
     base = make_cfg().model_dump()
-    access = {"methods": methods or ["server/discover", "tools/list", "tools/call", "resources/read", "prompts/get"]}
+    access = {"methods": methods or ["server/discover", "tools/list", "tools/call", "resources/read", "prompts/get"],
+              "tools": tools or {"allow": ["echo", "endless", "secret_*"]}}
     base["tenants"][0]["mcp"] = {n: access for n in servers if n != "other"}
     base["mcp"] = {"servers": servers, "allowed_origins": [ORIGIN]}
     if tmp_path is not None:
@@ -148,7 +149,8 @@ def test_json_request_and_response(mcp, upstream, tmp_path):
     assert "server" not in r.headers and "x-ratelimit-limit-requests" in r.headers
     assert str(upstream.last.url) == "http://mcp-ok:9000/mcp"
     assert json.loads(upstream.last.content) == rpc(id="abc")
-    [e] = events(tmp_path)
+    [listed, e] = events(tmp_path)
+    assert listed["event"] == "mcp.tools.listed"
     assert (e["event"], e["decision"], e["outcome"], e["server"], e["method"], e["tenant"], e["status"]) == (
         "request.completed", "allow", "relayed", "tools", "tools/list", "team-a", 200)
     assert e["path"] == "/mcp/{server}" and "reason" not in e
@@ -354,7 +356,8 @@ LITERAL, LITERAL_B64 = "=?base64?literal?=", "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?
     ("=?BASE64?eA==?=", "=?BASE64?eA==?="),  # not the marker: it is case-sensitive
 ])
 def test_matching_names(mcp, upstream, name, header):
-    assert post(mcp, call(name), hdrs(call(name), name=header)).status_code == 200
+    body = rpc("prompts/get", {"name": name})  # tool names have a narrower character set
+    assert post(mcp, body, hdrs(body, name=header)).status_code == 200
     assert upstream.last.headers["mcp-name"] == header
     assert json.loads(upstream.last.content)["params"]["name"] == name
 
@@ -366,8 +369,9 @@ def test_unneeded_encoding_is_accepted_and_undone(mcp, upstream):
 
 @pytest.mark.parametrize("method, field", [("tools/call", "name"), ("prompts/get", "name"), ("resources/read", "uri")])
 def test_which_field_the_name_repeats(mcp, upstream, tmp_path, method, field):
-    body = rpc(method, {"name": "decoy", "uri": "decoy", field: "file:///a"})
-    assert post(mcp, body, hdrs(body, name="file:///a")).status_code == 200
+    body = rpc(method, {"name": "decoy", "uri": "decoy", field: "echo"})
+    assert post(mcp, body, hdrs(body, name="echo")).status_code == 200
+    assert upstream.requests
     upstream.requests.clear()
     check_refused(post(mcp, body, hdrs(body, name="decoy")), upstream, tmp_path, 400, "header_mismatch", -32020)
 
@@ -452,16 +456,15 @@ def test_header_values_are_checked_in_time(value):
 
 # ---------------------------------------------------------------- which methods
 
-def test_defaults_do_not_allow_calls(make_client, upstream, tmp_path):
-    base = mcp_cfg(tmp_path).model_dump()
-    base["tenants"][0]["mcp"] = {"tools": {}}
-    client = make_client(make_cfg(**base))
+def test_a_method_not_listed_is_denied(make_client, upstream, tmp_path):
+    client = make_client(mcp_cfg(tmp_path, methods=["server/discover", "tools/list"]))
     for method in ("server/discover", "tools/list"):
         assert post(client, rpc(method)).status_code == 200
     upstream.requests.clear()
     r = post(client, call())
     denied = check_refused(r, upstream, tmp_path, 404, "method_denied", -32601)
     assert (denied["method"], denied["server"], denied["tenant"]) == ("tools/call", "tools", "team-a")
+    assert "tool" not in denied
 
 
 @pytest.mark.parametrize("method", ["ping", "initialize", "tasks/get", "made-up/method", *sorted(
@@ -478,6 +481,7 @@ def test_other_methods_are_denied(mcp, upstream, tmp_path, method):
 def test_no_content_anywhere(mcp, upstream, tmp_path, caplog):
     caplog.set_level(logging.INFO)
     upstream.sse = [b'data: {"result": "SENTINEL-result"}\n\n']
+    assert post(mcp, call(text="SENTINEL-argument")).content == upstream.sse[0]
     post(mcp, call("SENTINEL-tool", text="SENTINEL-argument"))
     post(mcp, call("SENTINEL-tool"), hdrs(call(), name="SENTINEL-header"))
     post(mcp, rpc("SENTINEL-method"))
@@ -485,7 +489,7 @@ def test_no_content_anywhere(mcp, upstream, tmp_path, caplog):
     post(mcp, rpc(), hdrs(origin="https://SENTINEL-origin"))
     post(mcp, rpc(), hdrs(mcp_protocol_version="SENTINEL-version"))
     recorded = json.dumps(events(tmp_path)) + "".join(r.getMessage() for r in caplog.records if r.name.startswith("gateway"))
-    assert recorded.count("request.completed") == 6
+    assert recorded.count("request.completed") == 7
     assert "SENTINEL" not in recorded and KEY_A not in recorded
 
 
@@ -598,14 +602,16 @@ def test_client_that_leaves_cancels_the_upstream(tmp_path):
     body = GatedBody()
     assert drive(mcp_cfg(tmp_path), body, lambda b, gone: gone.set()) == [b"data: one\n\n"]
     assert body.closed
-    [e] = events(tmp_path)
+    [allowed, e] = events(tmp_path)
+    assert allowed["event"] == "mcp.tool.allowed"
     assert (e["outcome"], e["reason"], e["status"], e["bytes_out"]) == ("client_disconnected",) * 2 + (200, 11)
 
 
 def test_upstream_that_breaks_mid_stream(tmp_path):
     body = GatedBody(fail=True)
     assert drive(mcp_cfg(tmp_path), body, lambda b, gone: b.gate.set()) == [b"data: one\n\n"]
-    [e] = events(tmp_path)
+    [allowed, e] = events(tmp_path)
+    assert allowed["event"] == "mcp.tool.allowed"
     assert (e["outcome"], e["decision"], e["error"]) == ("upstream_failed", "error", "upstream_stream_ReadError")
     assert body.closed
 
@@ -664,9 +670,9 @@ def test_sse_over_real_connections(serve, tmp_path):
         assert next(r.iter_raw()) == b"data: one\n\n"
     assert stopped.wait(5)
     deadline = time.monotonic() + 5
-    while len(events(tmp_path)) < 2 and time.monotonic() < deadline:
+    while len(events(tmp_path)) < 4 and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert [e["outcome"] for e in events(tmp_path)] == ["relayed", "client_disconnected"]
+    assert [e.get("outcome") for e in events(tmp_path)] == [None, "relayed", None, "client_disconnected"]
 
 
 # ---------------------------------------------------------------- config
@@ -675,7 +681,9 @@ def test_sse_over_real_connections(serve, tmp_path):
     ({"tenant": {"nope": {}}}, "unknown MCP server"),
     ({"tenant": {"tools": {"methods": ["ping"]}}}, "methods"),
     ({"tenant": {"tools": {"methods": []}}}, "methods"),
-    ({"tenant": {"tools": {"tools": {"allow": ["*"]}}}}, "Extra inputs"),
+    ({"tenant": {"tools": {"tools": {"allowed": ["*"]}}}}, "Extra inputs"),
+    *(({"tenant": {"tools": {"tools": {kind: [rule]}}}}, "must be a tool name") for kind in ("allow", "deny")
+      for rule in ("", "a*b", "*a", "**", "two words", "a/b", "caf\u00e9", "a\n", "x" * 129)),
     ({"mcp": {"servers": {"Bad/Name": {"url": "http://x/mcp"}}}}, "lowercase"),
     ({"mcp": {"servers": {"tools": {"url": "x/mcp"}}}}, "http://"),
     ({"mcp": {"allowed_origins": ["*"]}}, "not an origin"),
