@@ -38,6 +38,14 @@ inspection:
     pii: redact
   stream_holdback_chars: 256 # streams: text is released this far behind the newest text
 
+# Request traces (phase 6), sent to an OpenTelemetry Collector over OTLP/HTTP. Off unless otlp_endpoint is set.
+# Spans carry ids, names from this file, counts and timings; never prompts, completions, matched values or keys.
+# A caller's traceparent becomes a link, never the parent. If the Collector is down, spans are dropped.
+# tracing:
+#   otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318   # base URL, no /v1/traces
+#   sample_ratio: 1.0                # share of requests traced; traced ones return x-trace-id
+#   service_name: secure-ai-gateway
+
 upstreams:
   p1-vllm:
     base_url: http://vllm.default.svc.cluster.local:8000   # from outside k3s: http://localhost:8000 via port-forward

@@ -1,4 +1,4 @@
-.PHONY: install test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s lockdown-test \
+.PHONY: install test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s lockdown-test \
         observability-up observability-down observability-status
 
 # Local k3s (same cluster as the P1 vLLM platform)
@@ -56,6 +56,9 @@ live-check-k3s:  ## OpenAI SDK check against the deployed gateway (phase 4 done 
 
 live-check-inspection-k3s:  ## Input/output inspection check against the deployed gateway (phase 5)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/k3s-live-check-inspection.sh
+
+trace-check-k3s:  ## One request = one trace in Tempo, gateway spans plus vLLM's (phase 6)
+	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-trace-check.sh
 
 lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/lockdown-test.sh $${MODE:-on}

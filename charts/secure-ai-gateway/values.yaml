@@ -32,6 +32,8 @@ config:
     injection_threshold: 0.5
     output: {secrets: redact, pii: redact}
     stream_holdback_chars: 256
+  # Request traces over OTLP/HTTP. Off until otlp_endpoint is set (see config/gateway.example.yaml).
+  tracing: {}
   upstreams: {}
   models: {}
   tenants: []

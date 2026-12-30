@@ -3,6 +3,11 @@
 # (P1 defaults to Qwen/Qwen3-1.7B unless started with MODEL=...).
 
 config:
+  # Traces go to the Collector from `make observability-up`. If it isn't running, spans are dropped and
+  # requests are unaffected.
+  tracing:
+    otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318
+    sample_ratio: 1.0
   upstreams:
     p1-vllm:
       base_url: http://vllm.default.svc.cluster.local:8000

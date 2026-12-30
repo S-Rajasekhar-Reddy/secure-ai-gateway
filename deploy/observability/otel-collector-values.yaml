@@ -11,11 +11,17 @@ config:
     jaeger: null
     zipkin: null
     prometheus: null
+  processors:
+    batch: null             # deprecated upstream; the Tempo exporter batches instead (below)
   exporters:
     otlp_grpc/tempo:
       endpoint: tempo.monitoring.svc.cluster.local:4317
       tls:
         insecure: true      # plain gRPC inside the cluster
+      sending_queue:
+        batch:              # same behaviour as the old batch processor's defaults
+          flush_timeout: 200ms
+          min_size: 8192    # spans
     # Off by default: defined, but in no pipeline. To print spans in the collector's log, add
     # `debug` to the traces exporters below.
     debug:
@@ -26,7 +32,7 @@ config:
       metrics: null
       traces:
         receivers: [otlp]
-        processors: [memory_limiter, batch]
+        processors: [memory_limiter]
         exporters: [otlp_grpc/tempo]
 
 ports:

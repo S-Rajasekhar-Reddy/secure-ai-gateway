@@ -1,9 +1,10 @@
 # secure-ai-gateway: design
 
-Status: 28 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
+Status: 30 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
 image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of requests and of model
 output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 design (traces,
-audit log, MCP permission policies) agreed 28 Dec; not built yet.
+audit log, MCP permission policies) agreed 28 Dec; gateway tracing built 30 Dec, audit log and MCP not
+built yet.
 
 ## Problem
 
@@ -32,7 +33,9 @@ Clients keep using the OpenAI SDKs unchanged: only the base URL and the key diff
 client (OpenAI SDK) ──HTTPS──▶ gateway ──HTTP (in-cluster)──▶ vLLM (P1)
                                   │
                       config (YAML: upstreams, models, tenants with key hashes)
-                      access log (JSON, stdout) ──▶ later: OpenTelemetry traces + audit log
+                      access log (JSON, stdout)
+                      traces (OTLP/HTTP, optional) ──▶ OpenTelemetry Collector ──▶ Tempo
+                      later: audit log
                       rate-limit buckets: in memory (one replica) or Redis (shared across replicas)
 ```
 
@@ -66,7 +69,7 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
    Upstream 4xx: full refund. No usage seen (e.g. client disconnected): the estimate stands.
 13. One JSON access-log line per request: request id, tenant, model, status, tokens reserved and
    charged, timings, bytes. No prompts, completions or keys. Unexpected errors still log and return
-   an OpenAI-shaped 500.
+   an OpenAI-shaped 500. With tracing on, the line and the response (`x-trace-id`) carry the trace id.
 
 Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plus `request_id`.
 
@@ -230,7 +233,7 @@ results table.
 - Reported per type: precision, recall, false-positive rate; plus detector time per request (p50/p99).
   End-to-end latency against direct-to-vLLM stays in phase 7.
 
-## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; not built yet)
+## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; tracing built 30 Dec, the rest not yet)
 
 **Done when (from the plan, made measurable):**
 1. One request is traceable end to end: a single trace in Tempo shows the gateway's steps and vLLM's own
@@ -242,25 +245,33 @@ results table.
 
 ### 1. Tracing (OpenTelemetry)
 
-- **Pipeline:** gateway (OpenTelemetry SDK, OTLP) → OpenTelemetry Collector → Grafana Tempo, viewed in the
+- **Pipeline:** gateway (OpenTelemetry SDK, OTLP over HTTP, port 4318: no `grpcio` in the image) → OpenTelemetry Collector → Grafana Tempo, viewed in the
   Grafana that P1 already runs. vLLM exports to the same collector with `--otlp-traces-endpoint`
   (flag confirmed present in vLLM 0.33.0 on 28 Dec).
 - **Spans per chat request:** `gateway.request` (server span) with children `auth`, `ratelimit.requests`,
   `inspection.input`, `ratelimit.tokens`, `upstream` (client span; `traceparent` sent to vLLM), and
   `settle`. Output inspection and injection scoring add span events (counts and actions only).
+  `upstream` stays open until the response body has ended, so vLLM's span fits inside it, and
+  `gateway.request` ends last. `/healthz` and `/v1/models` are not traced.
 - **Attributes:** request id, tenant, public model, upstream, status, tokens reserved/charged, inspection
   counts, and the OpenTelemetry GenAI names where they fit (`gen_ai.request.model`,
   `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`). Never prompts, completions, matched values,
   keys or tool arguments: the same rule as the access log.
 - **A client's `traceparent` is not trusted as the parent.** The gateway starts its own root span and adds
   the client's context as a span link. A caller can't then attach gateway spans to someone else's trace
-  or force sampling. The trace id goes back to the client in a response header (`x-trace-id`) beside the
-  request id.
-- **Sampling:** parent-based, `always_on` locally; ratio configurable for real deployments. Errors and
+  or force sampling. The caller's `tracestate` (free text) is ignored. The trace id goes back to the client
+  in a response header (`x-trace-id`) beside the request id, only when the trace is sampled, so an id
+  always means a trace was recorded.
+- **FastAPI's own telemetry is switched off.** Recent versions trace every request once a process-wide
+  tracer provider exists, with the caller's `traceparent` as the parent. The gateway also keeps its tracer
+  provider private instead of installing it process-wide.
+- **Sampling:** the gateway decides at its root span (`sample_ratio`, 1.0 locally) and tells vLLM either way
+  through `traceparent`, so vLLM doesn't start its own trace for an unsampled request. Errors and
   denials are always recorded in the audit log whatever the sampling rate, so tracing is for debugging,
   not the record of what happened.
 - **Failure:** the exporter is asynchronous (batch processor). If the collector is down, spans are dropped
-  and the request path is unaffected. That is deliberate: tracing must not become an outage cause.
+  and the request path is unaffected. That is deliberate: tracing must not become an outage cause. Each
+  export gets 2 s and shutdown waits at most 3 s for the last spans (the SDK alone would wait up to 30 s).
 - **Off by default in code, on in values-local.** No OTLP endpoint configured means a no-op tracer.
 
 ### 2. Audit log (tamper-evident)
