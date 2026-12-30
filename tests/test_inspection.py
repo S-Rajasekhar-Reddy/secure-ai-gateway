@@ -114,7 +114,9 @@ def test_gateway_redacts_before_forwarding(client, upstream, caplog):
     assert sent(upstream)["messages"][0]["content"] == "Refund card [CARD_NUMBER_1] for [EMAIL_1]"
     entry = json.loads(caplog.records[-1].getMessage())
     assert entry["input_findings"] == {"card_number": 1, "email": 1}
-    assert "4111" not in caplog.records[-1].getMessage() and "a@b.io" not in caplog.records[-1].getMessage()
+    # Whole values, not fragments: the line also has a random hex request_id, which can contain "4111".
+    line = caplog.records[-1].getMessage()
+    assert not any(value in line for value in ("4111 1111 1111 1111", "4111111111111111", "a@b.io"))
 
 
 def test_gateway_blocks_secret_with_400_and_never_calls_upstream(client, upstream, caplog):
