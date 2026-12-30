@@ -2,9 +2,9 @@
 
 Status: 30 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory or Redis; container
 image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of requests and of model
-output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 design (traces,
-audit log, MCP permission policies) agreed 28 Dec; gateway tracing, the audit log and the
-MCP proxy with its tool rules built 30 Dec; the proxy is not deployed yet.
+output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 done 30 Dec: gateway
+tracing, the tamper-evident audit log and the MCP proxy with tool permission rules, built and deployed; all three
+done criteria pass on k3s (results in the README).
 
 ## Problem
 
@@ -272,7 +272,7 @@ results table.
 - Reported per type: precision, recall, false-positive rate; plus detector time per request (p50/p99).
   End-to-end latency against direct-to-vLLM stays in phase 7.
 
-## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; tracing, audit log and MCP proxy with tool rules built 30 Dec; proxy not deployed yet)
+## Phase 6 design: traces, audit log, MCP permission policies (agreed 28 Dec; built, deployed and checked on k3s 30 Dec)
 
 **Done when (from the plan, made measurable):**
 1. One request is traceable end to end: a single trace in Tempo shows the gateway's steps and vLLM's own
@@ -381,7 +381,7 @@ results table.
   them fill the chart's 1 GiB volume, and in `closed` mode a full volume means 503 for everyone. Per-IP limits at the
   ingress slow this down; they are off by default.
 
-### 3. MCP proxy with permission policies (built 30 Dec; not deployed yet)
+### 3. MCP proxy with permission policies (built and deployed 30 Dec)
 
 - **What it is:** the gateway exposes `POST /mcp/{server}` in front of configured upstream MCP servers.
   Clients use the gateway URL and their gateway API key; the upstream's own credential (if any) comes
@@ -497,7 +497,7 @@ results table.
    denial and completion audit events, config and chart. (Built 30 Dec.)
 5. MCP policies: `tools/list` filtering, `tools/call` deny, tool audit events, `_meta` trace context; test MCP
    server (Python SDK 2.x) and `scripts/live_check_mcp.py`. (Built 30 Dec.)
-6. Deploy on k3s, live checks for all three done criteria, results in the README, post draft.
+6. Deploy on k3s, live checks for all three done criteria, results in the README, post draft. (Done 30 Dec.)
 
 Spare capacity before 25 Jan goes to the two phase 6 OSS contributions (most likely something found in the
 OTel, Tempo or MCP SDK code while building).
