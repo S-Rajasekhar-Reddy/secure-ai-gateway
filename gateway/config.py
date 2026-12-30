@@ -134,11 +134,30 @@ class RateLimitSettings(_Strict):
     on_limiter_error: Literal["closed", "open"] = "closed"
 
 
+class TracingSettings(_Strict):
+    # Base URL of an OTLP/HTTP receiver, e.g. http://otel-collector:4318 (the gateway adds /v1/traces).
+    # Not set = tracing off: no spans, no x-trace-id, no traceparent sent to the upstream.
+    otlp_endpoint: str | None = None
+    # Share of requests to trace. The gateway decides; a caller's traceparent can't change it.
+    sample_ratio: float = Field(default=1.0, ge=0, le=1)
+    service_name: str = Field(default="secure-ai-gateway", min_length=1)
+
+    @field_validator("otlp_endpoint")
+    @classmethod
+    def _base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("otlp_endpoint must start with http:// or https:// (OTLP/HTTP, usually port 4318)")
+        return v.rstrip("/").removesuffix("/v1/traces")
+
+
 class GatewayConfig(_Strict):
     max_body_bytes: int = Field(default=1_048_576, gt=0)
     default_limits: Limits | None = None
     rate_limit: RateLimitSettings = RateLimitSettings()
     inspection: InspectionSettings = InspectionSettings()
+    tracing: TracingSettings = TracingSettings()
     upstreams: dict[str, Upstream]
     models: dict[str, Route]
     tenants: list[Tenant]

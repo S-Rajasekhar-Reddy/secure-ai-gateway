@@ -10,7 +10,9 @@ import os
 import anyio
 import pytest
 
+from gateway.config import TracingSettings
 from gateway.handlers import Gateway, _settle
+from gateway.tracing import Tracing
 from gateway.ratelimit import RedisBackend
 
 from .conftest import KEY_A, make_cfg
@@ -106,7 +108,7 @@ def test_settle_survives_cancellation():
     async def main():
         with anyio.CancelScope() as scope:
             scope.cancel()
-            await _settle(FakeGw(), "team-a", 100, 7)
+            await _settle(FakeGw(), Tracing(TracingSettings()).request({}), "team-a", 100, 7)
 
     anyio.run(main)
     assert done == [("team-a", 100, 7)]

@@ -10,6 +10,7 @@ Request path for /v1/chat/completions and /v1/completions:
     -> route to upstream -> forward a re-serialized body with fresh headers
     -> stream the response back (output inspection: whole body, or a holdback window for streams)
     -> settle tokens from the response's usage
+Each step is a span when tracing is on (gateway/tracing.py).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from contextlib import asynccontextmanager
 
 import anyio
 import httpx
+from opentelemetry.trace import Span, SpanKind
 from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -34,6 +36,7 @@ from .errors import GatewayError
 from .inspection import inspect_input
 from .output_filter import StreamFilter, inspect_response
 from .ratelimit import Backend, MemoryBackend, RateLimiter, redis_backend_from_config
+from .tracing import RequestTrace, Tracing, add_finding_events, upstream_failed
 
 log = logging.getLogger("gateway.access")
 errlog = logging.getLogger("gateway.error")
@@ -62,8 +65,9 @@ class Gateway:
     """Everything a handler needs: config, key store, one HTTP client per upstream."""
 
     def __init__(self, cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None,
-                 limiter_backend: Backend | None = None) -> None:
+                 limiter_backend: Backend | None = None, span_exporter=None) -> None:
         self.cfg = cfg
+        self.tracing = Tracing(cfg.tracing, span_exporter)
         self.keys = KeyStore(cfg)
         self._owned_backend = None  # a backend this gateway created and must close
         if limiter_backend is None and cfg.rate_limit.backend == "memory":
@@ -88,12 +92,14 @@ class Gateway:
                 base_url=up.base_url, headers=headers, transport=self._transport,
                 timeout=httpx.Timeout(up.read_timeout_s, connect=up.connect_timeout_s),
                 follow_redirects=False, trust_env=False)
+        self.tracing.start()
 
     async def stop(self) -> None:
         for c in self.clients.values():
             await c.aclose()
         if self._owned_backend is not None:
             await self._owned_backend.aclose()
+        await self.tracing.stop()
 
 
 def lifespan_for(gw: Gateway):
@@ -154,10 +160,16 @@ def _authorize_model(gw: Gateway, tenant: Tenant, body: dict) -> str:
     return model
 
 
-async def _settle(gw: Gateway, tenant: str, reserved: int, actual: int) -> None:
+def _finish(trace: RequestTrace, fields: dict) -> None:
+    """The end of every completion request: one access-log line, and the end of its trace."""
+    _access_log(**fields)
+    trace.end(fields)
+
+
+async def _settle(gw: Gateway, trace: RequestTrace, tenant: str, reserved: int, actual: int) -> None:
     """Settle tokens even if the request is being cancelled (client disconnected mid-stream): shielded
     from cancellation, and bounded in time so a stuck backend can't hold the connection open."""
-    with anyio.move_on_after(_SETTLE_TIMEOUT_S, shield=True):
+    with trace.span("settle"), anyio.move_on_after(_SETTLE_TIMEOUT_S, shield=True):
         await gw.limiter.settle(tenant, reserved, actual)
 
 
@@ -210,12 +222,23 @@ def _request_usage_in_stream(body: dict) -> bool:
     return False  # malformed: leave it for the upstream to reject
 
 
-def _total_tokens(obj) -> int | None:
+def _usage_tokens(obj, key: str) -> int | None:
     if isinstance(obj, dict) and isinstance(u := obj.get("usage"), dict):
-        t = u.get("total_tokens")
+        t = u.get(key)
         if isinstance(t, int) and not isinstance(t, bool) and t >= 0:
             return t
     return None
+
+
+def _total_tokens(obj) -> int | None:
+    return _usage_tokens(obj, "total_tokens")
+
+
+def _usage_attributes(obj) -> dict[str, int]:
+    """The response's token counts under their OpenTelemetry GenAI names."""
+    counts = {"gen_ai.usage.input_tokens": _usage_tokens(obj, "prompt_tokens"),
+              "gen_ai.usage.output_tokens": _usage_tokens(obj, "completion_tokens")}
+    return {k: v for k, v in counts.items() if v is not None}
 
 
 class _UsageTap:
@@ -226,6 +249,7 @@ class _UsageTap:
         self.strip = strip_usage_chunk
         self.filter = output_filter
         self.total: int | None = None
+        self.usage_attributes: dict[str, int] = {}  # for the trace
         self.uninspectable = False  # a streamed event too large to parse while output inspection is on
         self._buf = bytearray()
         self._passthrough = False
@@ -276,6 +300,7 @@ class _UsageTap:
         if total is None:
             return False
         self.total = total
+        self.usage_attributes = _usage_attributes(obj)
         return self.strip and obj.get("choices") == []
 
     def finish(self) -> bytes:
@@ -291,9 +316,11 @@ class _UsageTap:
             return rest
         if not self._passthrough:
             try:
-                self.total = _total_tokens(json.loads(self._buf))
+                obj = json.loads(self._buf)
             except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
+                return b""
+            self.total = _total_tokens(obj)
+            self.usage_attributes = _usage_attributes(obj)
         return b""
 
 
@@ -324,18 +351,36 @@ async def proxy_completion(request: Request) -> Response:
     if client_rid:
         fields["client_request_id"] = client_rid
     fields["path"] = request.url.path
+    trace = request.app.state.gw.tracing.request(request.headers)
+    if trace.trace_id:
+        fields["trace_id"] = trace.trace_id
     try:
-        return await _proxy(request, rid, fields)
+        response = await _proxy(request, rid, fields, trace)
     except Exception:
         # Anything unexpected: OpenAI-shaped 500 and still one access-log line. Any token reservation
         # is kept (conservative).
         errlog.exception("unhandled error (request_id=%s)", rid)
         fields.update(status=500, error="internal_error")
-        _access_log(**fields)
-        return GatewayError(500, "internal_error", "Internal gateway error.").response(rid)
+        _finish(trace, fields)
+        response = GatewayError(500, "internal_error", "Internal gateway error.").response(rid)
+    if trace.trace_id:
+        response.headers["x-trace-id"] = trace.trace_id
+    return response
 
 
-async def _proxy(request: Request, rid: str, fields: dict) -> Response:
+def _inspect_input(gw: Gateway, trace: RequestTrace, body: dict, policy) -> dict:
+    """Inspect (and redact) the request text; returns the access-log fields."""
+    with trace.span("inspection.input") as span:
+        try:
+            found = inspect_input(body, policy, gw.cfg.inspection.injection_threshold).log_fields()
+        except GatewayError as e:
+            add_finding_events(span, e.log_fields)  # blocked: the findings are on the error
+            raise
+        add_finding_events(span, found)
+        return found
+
+
+async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) -> Response:
     gw: Gateway = request.app.state.gw
     path = request.url.path
     t0 = time.perf_counter()
@@ -343,10 +388,12 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
     reserved = 0
     rl_headers: dict[str, str] = {}
     try:
-        tenant = gw.keys.authenticate(request.headers.get("authorization"))
+        with trace.span("auth"):
+            tenant = gw.keys.authenticate(request.headers.get("authorization"))
         fields["tenant"] = tenant.name
         # Requests/min first, before reading the body: floods are refused without parsing anything.
-        rl_headers.update(await gw.limiter.check_requests(tenant.name))
+        with trace.span("ratelimit.requests"):
+            rl_headers.update(await gw.limiter.check_requests(tenant.name))
         body = await _read_json_body(request, gw.cfg.max_body_bytes)
         model = _authorize_model(gw, tenant, body)
         fields["model"] = model
@@ -354,7 +401,7 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         max_output = _apply_output_policy(body, route)
         # Content inspection before the token estimate, so the estimate uses the redacted text.
         if (policy := gw.cfg.input_policy_for(tenant)) is not None:
-            fields.update(inspect_input(body, policy, gw.cfg.inspection.injection_threshold).log_fields())
+            fields.update(_inspect_input(gw, trace, body, policy))
         if gw.cfg.output_policy_for(tenant) is not None and _wants_logprobs(body):
             # Logprobs list every generated token, so they would carry the text output inspection redacts.
             raise GatewayError(400, "logprobs_not_supported",
@@ -371,32 +418,29 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         # Up-front estimate: ~4 bytes per token for the prompt (the JSON overhead makes it generous),
         # plus the most output the request can produce. Settled from `usage` afterwards.
         estimate = len(payload) // 4 + 1 + max_output
-        rl_headers.update(await gw.limiter.reserve_tokens(tenant.name, estimate))
+        with trace.span("ratelimit.tokens"):
+            rl_headers.update(await gw.limiter.reserve_tokens(tenant.name, estimate))
         reserved = estimate
         fields["tokens_reserved"] = estimate
 
         client = gw.clients[route.upstream]
-        upstream_req = client.build_request(
-            "POST", path, content=payload,
-            headers={"content-type": "application/json", "x-request-id": rid,
-                     "accept": request.headers.get("accept", "application/json")})
+        # Stays open until the response body has ended, so the model server's span fits inside it.
+        up_span = trace.open("upstream", SpanKind.CLIENT)
+        up_span.set_attributes({"gateway.upstream": route.upstream,
+                                "gen_ai.request.model": route.upstream_model or model})
         try:
-            upstream = await client.send(upstream_req, stream=True)
-        except httpx.TimeoutException:
-            raise GatewayError(504, "upstream_timeout", "The model backend timed out.") from None
-        except httpx.TransportError:
-            raise GatewayError(502, "upstream_unavailable", "The model backend is unavailable.") from None
-        if upstream.status_code >= 500 or upstream.status_code in _HIDE_UPSTREAM_STATUS:
-            fields["upstream_status"] = upstream.status_code
-            await upstream.aclose()
-            raise GatewayError(502, "upstream_error", "The model backend returned an error.")
+            upstream = await _send_upstream(client, path, payload, request, rid, trace, up_span)
+        except GatewayError as e:
+            upstream_failed(up_span, e.code)
+            trace.close(up_span)
+            raise
     except GatewayError as e:
         if reserved and tenant is not None:
-            await _settle(gw, tenant.name, reserved, 0)  # nothing was generated
+            await _settle(gw, trace, tenant.name, reserved, 0)  # nothing was generated
             fields["tokens_charged"] = 0
         fields.update(e.log_fields)
         fields.update(status=e.status, error=e.code, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-        _access_log(**fields)
+        _finish(trace, fields)
         if e.status != 429:
             e.headers = {**rl_headers, **e.headers}
         return e.response(rid)
@@ -408,7 +452,8 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
     headers["x-request-id"] = rid
     out_policy = gw.cfg.output_policy_for(tenant) if status == 200 else None
     if out_policy is not None and not stream:
-        return await _inspected_response(gw, upstream, tenant, reserved, out_policy, rid, fields, headers, t0)
+        return await _inspected_response(gw, upstream, tenant, reserved, out_policy, rid, fields, headers, t0,
+                                         trace, up_span)
     out_filter = (StreamFilter(out_policy, gw.cfg.inspection.stream_holdback_chars)
                   if out_policy is not None and stream else None)
     tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage, output_filter=out_filter)
@@ -426,25 +471,55 @@ async def _proxy(request: Request, rid: str, fields: dict) -> Response:
         except httpx.HTTPError as e:
             # Headers are already sent, so the status can't change; record it and end the stream.
             fields["error"] = f"upstream_stream_{type(e).__name__}"
+            upstream_failed(up_span, type(e).__name__)
         finally:
+            up_span.set_attributes(tap.usage_attributes)
+            trace.close(up_span)
             # Upstream 4xx: nothing generated, refund. Otherwise charge the real usage if it arrived,
             # else keep the estimate (e.g. the client disconnected before the usage chunk).
             actual = 0 if status >= 400 else (tap.total if tap.total is not None else reserved)
-            await _settle(gw, tenant.name, reserved, actual)
+            await _settle(gw, trace, tenant.name, reserved, actual)
             if out_filter is not None:
-                fields.update(out_filter.report.log_fields())
+                found = out_filter.report.log_fields()
+                fields.update(found)
+                add_finding_events(trace.root, found)
             if tap.uninspectable:
                 fields["error"] = "output_uninspectable"
             fields.update(tokens_charged=actual, bytes_out=sent,
                           latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-            _access_log(**fields)
+            _finish(trace, fields)
 
     return StreamingResponse(relay(), status_code=status, headers=headers,
                              background=BackgroundTask(upstream.aclose))
 
 
+async def _send_upstream(client: httpx.AsyncClient, path: str, payload: bytes, request: Request, rid: str,
+                         trace: RequestTrace, up_span: Span) -> httpx.Response:
+    """Send the request upstream; returns once the response headers are in. Raises GatewayError if the
+    upstream can't be reached or its answer must not be passed on."""
+    upstream_req = client.build_request(
+        "POST", path, content=payload,
+        headers={"content-type": "application/json", "x-request-id": rid,
+                 "accept": request.headers.get("accept", "application/json"), **trace.headers_for(up_span)})
+    try:
+        upstream = await client.send(upstream_req, stream=True)
+    except httpx.TimeoutException:
+        raise GatewayError(504, "upstream_timeout", "The model backend timed out.") from None
+    except httpx.TransportError:
+        raise GatewayError(502, "upstream_unavailable", "The model backend is unavailable.") from None
+    up_span.set_attribute("http.response.status_code", upstream.status_code)
+    if upstream.status_code >= 500 or upstream.status_code in _HIDE_UPSTREAM_STATUS:
+        await upstream.aclose()
+        raise GatewayError(502, "upstream_error", "The model backend returned an error.",
+                           log_fields={"upstream_status": upstream.status_code})
+    if upstream.status_code >= 400:
+        upstream_failed(up_span, str(upstream.status_code))
+    return upstream
+
+
 async def _inspected_response(gw: Gateway, upstream: httpx.Response, tenant: Tenant, reserved: int,
-                              policy, rid: str, fields: dict, headers: dict, t0: float) -> Response:
+                              policy, rid: str, fields: dict, headers: dict, t0: float,
+                              trace: RequestTrace, up_span: Span) -> Response:
     """Non-streamed 200 with output inspection: read the whole body, scan it, then send it. Fails closed
     (502) if the body is too large to hold or isn't JSON, because it couldn't be inspected."""
     buf, problem = bytearray(), None
@@ -456,6 +531,7 @@ async def _inspected_response(gw: Gateway, upstream: httpx.Response, tenant: Ten
                 break
     except httpx.HTTPError as e:
         problem = f"upstream_stream_{type(e).__name__}"
+        upstream_failed(up_span, type(e).__name__)
     finally:
         await upstream.aclose()
     body = None
@@ -466,23 +542,26 @@ async def _inspected_response(gw: Gateway, upstream: httpx.Response, tenant: Ten
             problem = "not_json"
         if body is not None and not isinstance(body, dict):
             problem, body = "not_json", None
+    up_span.set_attributes(_usage_attributes(body))
+    trace.close(up_span)
     if body is None:
-        await _settle(gw, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
+        await _settle(gw, trace, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
         fields.update(status=502, error="output_uninspectable", detail=problem, tokens_charged=reserved,
                       latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-        _access_log(**fields)
+        _finish(trace, fields)
         e = GatewayError(502, "output_uninspectable", "The model response could not be inspected.",
                          headers={k: v for k, v in headers.items() if k.startswith("x-ratelimit")})
         return e.response(rid)
     total = _total_tokens(body)
     actual = total if total is not None else reserved
-    await _settle(gw, tenant.name, reserved, actual)
-    report = inspect_response(body, policy)
+    await _settle(gw, trace, tenant.name, reserved, actual)
+    found = inspect_response(body, policy).log_fields()
     payload = json.dumps(body).encode()
-    fields.update(report.log_fields())
+    fields.update(found)
+    add_finding_events(trace.root, found)
     fields.update(tokens_charged=actual, bytes_out=len(payload),
                   latency_ms=round((time.perf_counter() - t0) * 1000, 1))
-    _access_log(**fields)
+    _finish(trace, fields)
     headers["content-type"] = "application/json"
     return Response(payload, status_code=200, headers=headers)
 

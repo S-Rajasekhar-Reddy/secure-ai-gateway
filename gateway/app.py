@@ -15,10 +15,14 @@ from .ratelimit import Backend
 
 
 def create_app(cfg: GatewayConfig | None = None, transport: httpx.AsyncBaseTransport | None = None,
-               limiter_backend: Backend | None = None) -> FastAPI:
-    gw = Gateway(cfg or load_config(), transport=transport, limiter_backend=limiter_backend)
+               limiter_backend: Backend | None = None, span_exporter=None) -> FastAPI:
+    gw = Gateway(cfg or load_config(), transport=transport, limiter_backend=limiter_backend,
+                 span_exporter=span_exporter)
     # The API docs pages are off: this is a proxy, and its public contract is the OpenAI API.
-    app = FastAPI(title="secure-ai-gateway", lifespan=lifespan_for(gw), docs_url=None, redoc_url=None, openapi_url=None)
+    # FastAPI's own telemetry is off too: it takes the caller's traceparent as the parent, and
+    # gateway/tracing.py deliberately doesn't.
+    app = FastAPI(title="secure-ai-gateway", lifespan=lifespan_for(gw), docs_url=None, redoc_url=None, openapi_url=None,
+                  telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
     for path, endpoint, methods in ROUTES:
         app.add_api_route(path, endpoint, methods=methods, include_in_schema=False)
     return app

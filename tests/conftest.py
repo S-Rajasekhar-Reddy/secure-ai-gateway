@@ -130,18 +130,19 @@ def framework(request):
 
 @pytest.fixture
 def make_client(framework, upstream):
-    """make_client(cfg=None, backend=None) -> TestClient, closed at the end of the test."""
+    """make_client(cfg=None, backend=None, span_exporter=None) -> TestClient, closed at the end of the test."""
     opened = []
 
-    def make(cfg=None, backend=None):
+    def make(cfg=None, backend=None, span_exporter=None):
         cfg = cfg or make_cfg()
         transport = httpx.MockTransport(upstream.handler)
         if framework == "fastapi":
             from gateway.app import create_app
-            app = create_app(cfg, transport=transport, limiter_backend=backend)
+            app = create_app(cfg, transport=transport, limiter_backend=backend, span_exporter=span_exporter)
         else:
             from gateway.asgi import create_starlette_app
-            app = create_starlette_app(cfg, transport=transport, limiter_backend=backend)
+            app = create_starlette_app(cfg, transport=transport, limiter_backend=backend,
+                                       span_exporter=span_exporter)
         c = TestClient(app, raise_server_exceptions=False)
         c.__enter__()
         opened.append(c)

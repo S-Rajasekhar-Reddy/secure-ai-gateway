@@ -12,6 +12,6 @@ from .ratelimit import Backend
 
 
 def create_starlette_app(cfg: GatewayConfig, transport: httpx.AsyncBaseTransport | None = None,
-                         limiter_backend: Backend | None = None) -> Starlette:
-    gw = Gateway(cfg, transport=transport, limiter_backend=limiter_backend)
+                         limiter_backend: Backend | None = None, span_exporter=None) -> Starlette:
+    gw = Gateway(cfg, transport=transport, limiter_backend=limiter_backend, span_exporter=span_exporter)
     return Starlette(routes=[Route(p, e, methods=m) for p, e, m in ROUTES], lifespan=lifespan_for(gw))
