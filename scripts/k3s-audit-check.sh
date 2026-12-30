@@ -66,7 +66,7 @@ tampered() {  # tampered <name> <sed script>: the verifier must fail on a change
   grep FAIL "$tmp/out"
   grep -q "line [0-9]" "$tmp/out" || fail "$1: no line named"
 }
-tampered "line 10 edited" '10s/deny/allow/'
+tampered "line 10 edited" '10s/"instance":"/&x/'
 tampered "line 10 deleted" '10d'
 tampered "lines 10 and 11 swapped" '10{h;d};11{G}'
 tampered "everything after line 10 cut off" '11,$d'
