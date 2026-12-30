@@ -66,12 +66,35 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
    403 become a generic 502. The usage chunk the gateway asked for is removed unless the client asked
    for it too; all other bytes pass unchanged.
 12. Settle tokens from `usage.total_tokens` (refund or extra charge; the bucket may go negative).
-   Upstream 4xx: full refund. No usage seen (e.g. client disconnected): the estimate stands.
+   Upstream 4xx: full refund. No usage seen (e.g. client disconnected): the estimate stands. This runs
+   once per request, however the response ends (see "Clients that leave early").
 13. One JSON access-log line per request: request id, tenant, model, status, tokens reserved and
    charged, timings, bytes. No prompts, completions or keys. Unexpected errors still log and return
    an OpenAI-shaped 500. With tracing on, the line and the response (`x-trace-id`) carry the trace id.
+   If the client left before its response had been relayed, the line has `outcome: client_disconnected`.
 
 Errors use the OpenAI error shape (`{"error": {"message", "type", "code"}}`) plus `request_id`.
+
+### Clients that leave early
+
+**The bug (in the code from 28 Nov, fixed 30 Dec).** Settling, the access-log line and, later, the end of the
+trace sat in the `finally` of the generator that relays the upstream's body. If the client was gone before
+the first byte, that generator was never started, so none of it ran: no log line, no settlement (the
+estimate stayed charged) and no finished trace. A client that left mid-stream while a write was waiting
+was logged only when Python discarded the generator. Before the fix this was reproduced by driving the app as an ASGI
+server would, with a `send` that waits or fails. It was not reproduced on real uvicorn, which this gateway runs on: three
+early-leave timings and a connection with unread pipelined responses each left their log lines. Those lines
+said `status: 200` with nothing to show that the client had left.
+
+**Now.** One finish step (settle, log, end the trace, close the upstream) runs exactly once, shielded from
+cancellation. The relay calls it, the response's background task calls it, and so does a `finally` around the whole
+response, because Starlette skips the background task when `send` fails (servers with ASGI spec 2.4 or later).
+The access log and `gateway.request` record `client_disconnected`; `status` stays what the gateway
+sent or was about to send. A client that leaves while still uploading its request gets the same outcome
+and no status (before: a 500 `internal_error`).
+
+**Not covered.** If the client leaves while the model is still working on a non-streamed answer, the gateway
+doesn't stop the model: it waits for the answer, charges its real usage and records the outcome.
 
 ## Threat model (STRIDE, v1 scope)
 
@@ -111,6 +134,7 @@ hashes per tenant, and multi-region.
 | SSE events split on any blank line (LF, CRLF or CR endings) | The spec allows all three; splitting only on `\n\n` would hold a CRLF stream back and charge the estimate instead of real usage | A trailing CR is held until the next chunk (or the end of the stream) in case it starts a CRLF |
 | Upstream client stays on `httpx`; tests add `httpx2` | Starlette's TestClient now prefers `httpx2` and warns on `httpx`; the proxy path doesn't need to move | Two HTTP libraries in the dev environment |
 | Settling is shielded from cancellation, bounded at 2 s | A client disconnect mid-stream must not skip the charge | A stuck backend delays closing that connection by up to 2 s |
+| A request is finished by one step that runs once, called from the relay, the background task and a `finally` around the response | Each of the three is skipped on some disconnect path; together they cover all of them | The step must be safe to call more than once |
 | Bundled Redis without persistence | Buckets only matter for a minute; nothing to back up | A Redis restart resets the current minute's buckets |
 | Upstream lockdown: off in chart defaults, on for local k3s | It changes who can reach the model server, which depends on the environment | Allow-list by pod label: any pod given an allowed label (e.g. `job-name=vllm-bench`) gets through; acceptable on a one-person cluster |
 | Client `traceparent` becomes a span link, not the parent | Callers can't graft gateway spans onto other traces or force sampling | The client's trace and the gateway's trace are two traces joined by a link |

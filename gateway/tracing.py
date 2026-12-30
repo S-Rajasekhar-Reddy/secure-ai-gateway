@@ -57,6 +57,7 @@ _REQUEST_ATTRIBUTES = {
     "stream": "gateway.stream",
     "status": "http.response.status_code",
     "error": "error.type",
+    "outcome": "gateway.outcome",
     "tokens_reserved": "gateway.tokens.reserved",
     "tokens_charged": "gateway.tokens.charged",
 }

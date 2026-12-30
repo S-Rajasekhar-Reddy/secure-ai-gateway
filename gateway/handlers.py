@@ -20,14 +20,14 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 
 import anyio
 import httpx
 from opentelemetry.trace import Span, SpanKind
 from starlette.background import BackgroundTask
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .auth import KeyStore
@@ -59,6 +59,10 @@ _SSE_EVENT_MAX = 65_536
 _SSE_EVENT_END = re.compile(rb"(?>\r\n|\r|\n)(?>\r\n|\r|\n)")
 # Upper bound on settling tokens after a response (one Redis round trip normally).
 _SETTLE_TIMEOUT_S = 2.0
+# Upper bound on closing an upstream response the gateway no longer needs.
+_CLOSE_TIMEOUT_S = 2.0
+# Access-log `outcome` when the client left before its response had been relayed.
+_CLIENT_LEFT = "client_disconnected"
 
 
 class Gateway:
@@ -324,6 +328,34 @@ class _UsageTap:
         return b""
 
 
+class _RelayedResponse(StreamingResponse):
+    """A streamed response whose `finish` always runs, however the response ends.
+
+    A `finally` in the relay generator is not enough: if the client is gone before the first byte, the
+    generator is never started, so nothing in it runs. `finish` is therefore also the background task,
+    and is called once more here, because Starlette skips the background task when `send` fails (servers
+    with ASGI spec 2.4 or later). It must do its work only once and must not depend on who calls it.
+    `client_left` is called as soon as the client is known to be gone."""
+
+    def __init__(self, relay: AsyncIterator[bytes], finish: Callable[[], Awaitable[None]],
+                 client_left: Callable[[], None], status_code: int, headers: dict[str, str]) -> None:
+        super().__init__(relay, status_code=status_code, headers=headers, background=BackgroundTask(finish))
+        self._finish = finish
+        self._client_left = client_left
+
+    async def listen_for_disconnect(self, receive) -> None:
+        await super().listen_for_disconnect(receive)
+        self._client_left()
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except ClientDisconnect:
+            self._client_left()  # handled: nobody is left to tell
+        finally:
+            await self._finish()
+
+
 # ---------------------------------------------------------------- handlers
 
 async def healthz(request: Request) -> Response:
@@ -356,6 +388,12 @@ async def proxy_completion(request: Request) -> Response:
         fields["trace_id"] = trace.trace_id
     try:
         response = await _proxy(request, rid, fields, trace)
+    except ClientDisconnect:
+        # The client left while sending its request: nothing was forwarded or reserved, and there is
+        # nobody to answer, so no status is logged. The response only satisfies the server.
+        fields["outcome"] = _CLIENT_LEFT
+        _finish(trace, fields)
+        response = Response(status_code=400)
     except Exception:
         # Anything unexpected: OpenAI-shaped 500 and still one access-log line. Any token reservation
         # is kept (conservative).
@@ -452,27 +490,27 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     headers["x-request-id"] = rid
     out_policy = gw.cfg.output_policy_for(tenant) if status == 200 else None
     if out_policy is not None and not stream:
-        return await _inspected_response(gw, upstream, tenant, reserved, out_policy, rid, fields, headers, t0,
-                                         trace, up_span)
+        return await _inspected_response(gw, request, upstream, tenant, reserved, out_policy, rid, fields,
+                                         headers, t0, trace, up_span)
     out_filter = (StreamFilter(out_policy, gw.cfg.inspection.stream_holdback_chars)
                   if out_policy is not None and stream else None)
     tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage, output_filter=out_filter)
 
-    async def relay() -> AsyncIterator[bytes]:
-        sent = 0
-        try:
-            async for chunk in upstream.aiter_bytes():  # decoded: content-encoding is not passed back
-                if out := tap.feed(chunk):
-                    sent += len(out)
-                    yield out
-            if rest := tap.finish():
-                sent += len(rest)
-                yield rest
-        except httpx.HTTPError as e:
-            # Headers are already sent, so the status can't change; record it and end the stream.
-            fields["error"] = f"upstream_stream_{type(e).__name__}"
-            upstream_failed(up_span, type(e).__name__)
-        finally:
+    sent = 0
+    relayed = finishing = False
+
+    def client_left() -> None:
+        if not relayed:  # http.disconnect also arrives after a complete response
+            fields["outcome"] = _CLIENT_LEFT
+
+    async def finish() -> None:
+        """The end of the request: settle, log, end the trace, close the upstream. Runs once, shielded
+        from cancellation, from whichever comes first: the end of the relay or the end of the response."""
+        nonlocal finishing
+        if finishing:
+            return
+        finishing = True
+        with anyio.CancelScope(shield=True):
             up_span.set_attributes(tap.usage_attributes)
             trace.close(up_span)
             # Upstream 4xx: nothing generated, refund. Otherwise charge the real usage if it arrived,
@@ -488,9 +526,30 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
             fields.update(tokens_charged=actual, bytes_out=sent,
                           latency_ms=round((time.perf_counter() - t0) * 1000, 1))
             _finish(trace, fields)
+            # Already closed after a complete response. After a disconnect this is what tells the model
+            # server to stop generating.
+            with anyio.move_on_after(_CLOSE_TIMEOUT_S), suppress(httpx.HTTPError):
+                await upstream.aclose()
 
-    return StreamingResponse(relay(), status_code=status, headers=headers,
-                             background=BackgroundTask(upstream.aclose))
+    async def relay() -> AsyncIterator[bytes]:
+        nonlocal sent, relayed
+        try:
+            async for chunk in upstream.aiter_bytes():  # decoded: content-encoding is not passed back
+                if out := tap.feed(chunk):
+                    sent += len(out)
+                    yield out
+            if rest := tap.finish():
+                sent += len(rest)
+                yield rest
+            relayed = True
+        except httpx.HTTPError as e:
+            # Headers are already sent, so the status can't change; record it and end the stream.
+            fields["error"] = f"upstream_stream_{type(e).__name__}"
+            upstream_failed(up_span, type(e).__name__)
+        finally:
+            await finish()
+
+    return _RelayedResponse(relay(), finish, client_left, status_code=status, headers=headers)
 
 
 async def _send_upstream(client: httpx.AsyncClient, path: str, payload: bytes, request: Request, rid: str,
@@ -517,8 +576,8 @@ async def _send_upstream(client: httpx.AsyncClient, path: str, payload: bytes, r
     return upstream
 
 
-async def _inspected_response(gw: Gateway, upstream: httpx.Response, tenant: Tenant, reserved: int,
-                              policy, rid: str, fields: dict, headers: dict, t0: float,
+async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Response, tenant: Tenant,
+                              reserved: int, policy, rid: str, fields: dict, headers: dict, t0: float,
                               trace: RequestTrace, up_span: Span) -> Response:
     """Non-streamed 200 with output inspection: read the whole body, scan it, then send it. Fails closed
     (502) if the body is too large to hold or isn't JSON, because it couldn't be inspected."""
@@ -544,6 +603,8 @@ async def _inspected_response(gw: Gateway, upstream: httpx.Response, tenant: Ten
             problem, body = "not_json", None
     up_span.set_attributes(_usage_attributes(body))
     trace.close(up_span)
+    if await request.is_disconnected():  # the client left while the model was answering
+        fields["outcome"] = _CLIENT_LEFT
     if body is None:
         await _settle(gw, trace, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
         fields.update(status=502, error="output_uninspectable", detail=problem, tokens_charged=reserved,
