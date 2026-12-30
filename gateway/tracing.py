@@ -52,6 +52,9 @@ _MAX_TRACEPARENT = 256  # today's version is 55 characters
 # Access-log field -> attribute on gateway.request. Only fields listed here reach the span.
 _REQUEST_ATTRIBUTES = {
     "request_id": "gateway.request_id",
+    "client_request_id": "gateway.client_request_id",  # a UUID or a ULID; anything else only as the next two
+    "caller_request_id_sha256": "gateway.caller_request_id_sha256",
+    "caller_request_id_length": "gateway.caller_request_id_length",
     "path": "http.route",
     "tenant": "gateway.tenant",
     "model": "gen_ai.request.model",

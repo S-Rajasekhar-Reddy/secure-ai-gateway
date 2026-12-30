@@ -12,8 +12,8 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 1 | 0 | 13 |
-| G. Audit and logging | 6 | 1 | 1 | 0 | 0 | 8 |
-| **Total** | 28 | 2 | 2 | 2 | 0 | 32 |
+| G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 13 |
+| **Total** | 34 | 2 | 1 | 2 | 0 | 37 |
 
 ## A. Auth
 
@@ -57,18 +57,22 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 
 | Case | Attack | Control | Expected | Actual | Status |
 |---|---|---|---|---|---|
-| G01 | a forged log line, terminal codes or an overlong value in X-Request-ID | only safe caller ids are logged | the id is not logged; one event per request | the id is not logged; one event per request | blocked |
+| G01 | a forged log line, terminal codes or an overlong value in X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only its hash and length are logged; one event per request | only its hash and length are logged; one event per request | blocked |
 | G02 | a forged log line or terminal codes as the model name | names the caller made up aren't logged | the name is not logged; model.denied and request.completed per request | the name is not logged; model.denied and request.completed per request | blocked |
-| G03 | API keys in the wrong places, and a secret in a blocked prompt | no keys or prompts in any log | in no log | logged when sent as x-request-id | FINDING |
+| G03 | API keys in the wrong places, and a secret in a blocked prompt | no keys or prompts in any log | in no log | in no log | blocked |
 | G04 | choose the request id and trace id that are recorded | the gateway mints both | the gateway's own ids are recorded | the gateway's own ids are recorded | blocked |
 | G05 | use the model and leave before the answer, to keep the request off the record | every request ends in one audit event | recorded: client_disconnected, status 499 | recorded: client_disconnected, status 499 | blocked |
 | G06 | keep going while the audit disk is full | fail closed | 503 audit_unavailable; the model is called for the first request only | 503 audit_unavailable; the model is called for the first request only | blocked |
 | G07 | break the hash chain with the content of the attacks in G01 to G05 | the log stays verifiable | verify_audit.py passes | verify_audit.py passes | blocked |
 | G08 | 1,000 requests with a bad key | the audit log can't be filled from outside | under 64 KiB added | over 64 KiB added | known gap |
+| G09 | an AWS access key as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
+| G10 | a JWT as X-Request-ID, whole or with its signature cut short | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
+| G11 | a gateway key behind a prefix (req-sk-gw-...) as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
+| G12 | a secret glued to a word, which no detector sees, as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
+| G13 | a phone number as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 
 ## Known gaps and findings
 
 - **B11** (known gap): a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole answer and charges it (phase 7)
 - **B14** (FINDING): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It takes a header timeout in front of uvicorn, for example at the ingress
-- **G03** (FINDING): an API key sent as X-Request-ID is written to the access log and the audit log in plain text. `_SAFE_REQUEST_ID` (gateway/handlers.py) accepts up to 64 characters of `[A-Za-z0-9._-]`, and a gateway key fits that. It takes a client that puts its own key in the wrong header; keys in the other places, and the blocked secret, are not logged
 - **G08** (known gap): requests with a bad key belong to no tenant, so no limit stops them, and each adds two audit events. A full volume means 503 for everyone (phase 7)

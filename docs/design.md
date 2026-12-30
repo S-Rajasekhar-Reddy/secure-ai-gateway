@@ -44,8 +44,10 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
 1. Request id: the gateway always mints one and forwards it, so every log line, error body and vLLM
    response (`chatcmpl-<id>`) carries an id the gateway chose and knows is unique. vLLM (v0.30.0+)
    already adds randomness to its internal id, so this is about trustworthy logs, not about callers
-   colliding inside vLLM. The caller's `X-Request-ID` is logged as `client_request_id` if it is safe to
-   log (`[A-Za-z0-9._-]{1,64}`).
+   colliding inside vLLM. The caller's `X-Request-ID` is logged as it is (`client_request_id`) only if it is
+   a UUID (8-4-4-4-12) or a ULID. Any other one can hold a key or personal data, so the logs get
+   `caller_request_id_sha256` (the first 12 hex characters) and `caller_request_id_length`: enough to find a request
+   by an id that is already known. The access log, the audit log and the `gateway.request` span carry the same.
 2. Authenticate `Authorization: Bearer sk-gw-…` → tenant (401 otherwise).
 3. Requests per minute (429), checked before the body is read so floods are refused cheaply.
 4. Require `Content-Type: application/json` (415) and enforce the body limit (413), both from the
@@ -295,7 +297,8 @@ results table.
   `settle`. Output inspection and injection scoring add span events (counts and actions only).
   `upstream` stays open until the response body has ended, so vLLM's span fits inside it, and
   `gateway.request` ends last. `/healthz` and `/v1/models` are not traced.
-- **Attributes:** request id, tenant, public model, upstream, status, tokens reserved/charged, inspection
+- **Attributes:** request id, the caller's id (as in the logs), tenant, public model, upstream, status, tokens
+  reserved/charged, inspection
   counts, and the OpenTelemetry GenAI names where they fit (`gen_ai.request.model`,
   `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`). Never prompts, completions, matched values,
   keys or tool arguments: the same rule as the access log.

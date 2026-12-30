@@ -15,6 +15,7 @@ audit log when it is on (gateway/audit.py), before the response where one can st
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -45,7 +46,10 @@ from .tracing import RequestTrace, Tracing, add_finding_events, upstream_failed
 log = logging.getLogger("gateway.access")
 errlog = logging.getLogger("gateway.error")
 
-_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# The only caller-chosen request ids that are logged as they are: a UUID (8-4-4-4-12) or a ULID. A key or a phone
+# number has neither form. Looking for secrets in other ids instead would miss every format nobody thought of.
+_LOGGABLE_REQUEST_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-7][0-9a-hjkmnp-tv-z]{25}",
+                                  re.IGNORECASE | re.ASCII)
 # Response headers worth passing back from the upstream. Everything else (server, hop-by-hop, length
 # that no longer matches) is dropped.
 _PASS_BACK = ("content-type", "cache-control")
@@ -133,12 +137,19 @@ def lifespan_for(gw: Gateway):
 
 # ---------------------------------------------------------------- helpers
 
-def _request_ids(request: Request) -> tuple[str, str | None]:
-    """(gateway id, caller's id). The gateway always mints its own id and forwards it to vLLM, so logs,
-    errors and responses carry an id the gateway knows is unique. The caller's id is kept only for the
-    log, and only if it is safe to log (stops log injection)."""
+def _request_ids(request: Request) -> tuple[str, dict[str, str | int]]:
+    """(gateway id, log fields for the caller's id). The gateway always mints its own id and forwards it to vLLM,
+    so logs, errors and responses carry an id the gateway knows is unique. The caller's id is only recorded: as it is
+    if it is a UUID or a ULID, else as a short hash and a length, because it can hold anything. Whoever knows the id
+    can still find its request by the hash."""
     client = request.headers.get("x-request-id", "")
-    return uuid.uuid4().hex, (client if _SAFE_REQUEST_ID.match(client) else None)
+    if not client:
+        return uuid.uuid4().hex, {}
+    if _LOGGABLE_REQUEST_ID.fullmatch(client):
+        return uuid.uuid4().hex, {"client_request_id": client}
+    raw = client.encode("latin-1")  # the bytes as sent: Starlette decodes headers as Latin-1
+    return uuid.uuid4().hex, {"caller_request_id_sha256": hashlib.sha256(raw).hexdigest()[:12],
+                              "caller_request_id_length": len(raw)}
 
 
 def _access_log(**fields) -> None:
@@ -432,8 +443,8 @@ async def healthz(request: Request) -> Response:
 
 async def list_models(request: Request) -> Response:
     gw: Gateway = request.app.state.gw
-    rid, client_rid = _request_ids(request)
-    base = {"request_id": rid, **({"client_request_id": client_rid} if client_rid else {}), "path": "/v1/models"}
+    rid, client_id = _request_ids(request)
+    base = {"request_id": rid, **client_id, "path": "/v1/models"}
     try:
         tenant = gw.keys.authenticate(request.headers.get("authorization"))
     except GatewayError as e:
@@ -448,11 +459,8 @@ async def list_models(request: Request) -> Response:
 
 async def proxy_completion(request: Request) -> Response:
     """POST /v1/chat/completions and /v1/completions."""
-    rid, client_rid = _request_ids(request)
-    fields: dict = {"request_id": rid}
-    if client_rid:
-        fields["client_request_id"] = client_rid
-    fields["path"] = request.url.path
+    rid, client_id = _request_ids(request)
+    fields: dict = {"request_id": rid, **client_id, "path": request.url.path}
     gw: Gateway = request.app.state.gw
     trace = gw.tracing.request(request.headers)
     if trace.trace_id:

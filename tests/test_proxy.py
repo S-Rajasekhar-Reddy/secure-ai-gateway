@@ -254,15 +254,14 @@ def test_upstream_timeout_is_504(client):
 
 def test_gateway_always_mints_request_id(client, upstream, caplog):
     # A caller-chosen id is never forwarded (vLLM uses it as its own request id, so ids could collide
-    # across tenants); it is logged as client_request_id if safe to log.
+    # across tenants). What is logged of it: tests/test_request_ids.py.
     caplog.set_level("INFO", logger="gateway.access")
-    r = client.post(CHAT, headers={**auth(), "x-request-id": "abc-123"}, json=chat())
+    theirs = "3f2b8c1e-9d4a-4e6f-8b7a-1c2d3e4f5a6b"
+    r = client.post(CHAT, headers={**auth(), "x-request-id": theirs}, json=chat())
     rid = r.headers["x-request-id"]
-    assert rid != "abc-123" and len(rid) == 32 and upstream.last.headers["x-request-id"] == rid
-    r = client.post(CHAT, headers={**auth(), "x-request-id": "bad\nid {}"}, json=chat())
-    entries = [json.loads(rec.getMessage()) for rec in caplog.records]
-    assert entries[0]["request_id"] == rid and entries[0]["client_request_id"] == "abc-123"
-    assert "client_request_id" not in entries[1]
+    assert rid != theirs and len(rid) == 32 and upstream.last.headers["x-request-id"] == rid
+    entry = json.loads(caplog.records[0].getMessage())
+    assert entry["request_id"] == rid and entry["client_request_id"] == theirs
 
 
 def test_access_log_has_no_prompt_or_key(client, caplog):

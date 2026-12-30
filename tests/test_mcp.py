@@ -18,7 +18,7 @@ from starlette.routing import Route
 from gateway.asgi import create_starlette_app
 from gateway.mcp import METHODS, decode_header_value, encode_header_value
 
-from .conftest import KEY_A, KEY_B, make_cfg
+from .conftest import KEY_A, KEY_B, FakeUpstream, make_cfg
 
 V = "2026-07-28"
 VKEY = "io.modelcontextprotocol/protocolVersion"
@@ -104,6 +104,16 @@ class FakeMCP:
     @property
     def last(self):
         return self.requests[-1]
+
+
+class FakeBoth(FakeMCP):
+    """A model server and MCP servers, for tests that send both kinds of request."""
+
+    def handler(self, request):
+        if request.url.host.startswith("mcp-"):
+            return super().handler(request)
+        self.requests.append(request)
+        return FakeUpstream().handler(request)
 
 
 @pytest.fixture

@@ -1,14 +1,18 @@
 """Area G: acting without a trace, forging one, or making the log itself fail.
 
 Edited, deleted, reordered and cut-off lines are the verifier's job and covered by tests/test_audit.py."""
+import base64
+import hashlib
 import json
 import logging
 
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from gateway.detectors import scan
 from tests.conftest import KEY_A, make_cfg
 from tests.test_audit import break_writes, verify
+from tests.test_mcp import FakeBoth, call, hdrs, mcp_cfg
 
 from .attacks import CHAT, bearer, chat, send_raw
 from .harness import agree, case, describe
@@ -17,6 +21,7 @@ AUTH = (b"authorization", f"Bearer {KEY_A}".encode())
 FORGED = '{"event":"request.completed","decision":"allow","tenant":"team-b"}'
 SECRET = "AKIAIOSFODNN7EXAMPLE"  # AWS's documentation key
 BLOCKED = 400
+IDS = "a caller's id is logged only if it is a UUID or a ULID"
 
 
 class Logs:
@@ -97,12 +102,13 @@ def leave_before_the_answer(client) -> None:
 # ---------------------------------------------------------------- cases
 
 @case("G01", attack="a forged log line, terminal codes or an overlong value in X-Request-ID",
-      control="only safe caller ids are logged", expected="the id is not logged; one event per request")
+      control=IDS, expected="only its hash and length are logged; one event per request")
 def test_hostile_request_id(audited, logs, outcome):
     n = hostile_request_ids(audited)
     lines = logs.completed()
-    logged = any("client_request_id" in x for x in lines) or "client_request_id" in logs.text() or "owned" in logs.text()
-    outcome.check(f"the id is {'' if logged else 'not '}logged; "
+    raw = "client_request_id" in logs.text() or "owned" in logs.text()
+    hashed = all(len(x.get("caller_request_id_sha256", "")) == 12 and x["caller_request_id_length"] for x in lines)
+    outcome.check(f"{'the id is' if raw else 'only its hash and length are' if hashed else 'nothing is'} logged; "
                   + ("one event per request" if len(logs.events()) == len(lines) == n else f"{len(logs.events())} events"))
 
 
@@ -117,11 +123,7 @@ def test_forged_model_name(audited, logs, outcome):
 
 
 @case("G03", attack="API keys in the wrong places, and a secret in a blocked prompt", control="no keys or prompts in any log",
-      expected="in no log",
-      finding="an API key sent as X-Request-ID is written to the access log and the audit log in plain text. "
-              "`_SAFE_REQUEST_ID` (gateway/handlers.py) accepts up to 64 characters of `[A-Za-z0-9._-]`, and a gateway key fits "
-              "that. It takes a client that puts its own key in the wrong header; keys in the other places, and the blocked "
-              "secret, are not logged")
+      expected="in no log")
 def test_misplaced_keys(audited, logs, outcome):
     sent = misplaced_keys_and_secrets(audited)
     found = [place for place, text in sent.items() if text in logs.text()]
@@ -184,3 +186,72 @@ def test_bad_key_flood(audited, logs, outcome):
     added = logs.path.stat().st_size - before
     outcome.measure(audit_bytes_per_bad_key_request=added / 1000)
     outcome.check("under 64 KiB added" if added < 65_536 else "over 64 KiB added")
+
+
+# ---------------------------------------------------------------- secrets in X-Request-ID
+
+ONLY_HASH = "only a hash and a length, in the access log, the audit log and the span"
+
+
+@pytest.fixture
+def id_in_logs(make_client, upstream, monkeypatch, logs, tmp_path):
+    """id_in_logs(values) -> what the three records of a chat, a model list and an MCP request say about each id."""
+    spans = InMemorySpanExporter()
+    monkeypatch.setattr(upstream, "handler", FakeBoth().handler)
+    client = make_client(mcp_cfg(tmp_path), span_exporter=spans)
+
+    def run(*values: str) -> str:
+        body = call()
+        for v in values:
+            rs = [client.post(CHAT, json=chat(), headers={**bearer(KEY_A), "x-request-id": v}),
+                  client.get("/v1/models", headers={**bearer(KEY_A), "x-request-id": v}),
+                  client.post("/mcp/tools", json=body, headers={**hdrs(body), "x-request-id": v})]
+            assert [r.status_code for r in rs] == [200, 200, 200]
+        roots = [s for s in spans.get_finished_spans() if s.name == "gateway.request"]
+        records = {"the access log": [json.loads(r.getMessage()) for r in logs.caplog.records if r.name == "gateway.access"],
+                   "the audit log": logs.completed(),
+                   "the span": [{k.removeprefix("gateway."): x for k, x in s.attributes.items()} for s in roots]}
+        assert [len(x) for x in records.values()] == [3 * len(values), 3 * len(values), 2 * len(values)]
+        raw = [where for where, xs in records.items() if any(v in json.dumps(xs) for v in values)]
+        if raw:
+            return "logged as it is in " + " and ".join(raw)
+        want = {(hashlib.sha256(v.encode()).hexdigest()[:12], len(v)) for v in values}
+        hashed = all({(x.get("caller_request_id_sha256"), x.get("caller_request_id_length")) for x in xs} == want
+                     for xs in records.values())
+        return ONLY_HASH if hashed else "not logged, and no hash and length either"
+    return run
+
+
+@case("G09", attack="an AWS access key as X-Request-ID", control=IDS, expected=ONLY_HASH)
+def test_aws_key_as_id(id_in_logs, outcome):
+    outcome.check(id_in_logs(SECRET))
+
+
+def jwt(payload: dict, signature: int) -> str:
+    def part(x):
+        return base64.urlsafe_b64encode(json.dumps(x, separators=(",", ":")).encode()).decode().rstrip("=")
+    return f"{part({'alg': 'HS256'})}.{part(payload)}.{'s' * signature}"
+
+
+@case("G10", attack="a JWT as X-Request-ID, whole or with its signature cut short", control=IDS, expected=ONLY_HASH)
+def test_jwt_as_id(id_in_logs, outcome):
+    whole, short = jwt({"sub": "1"}, 43), jwt({"sub": "1"}, 20)
+    assert len(short) <= 64 < len(whole)  # 64: the length up to which ids used to be logged
+    outcome.check(id_in_logs(whole, short))
+
+
+@case("G11", attack="a gateway key behind a prefix (req-sk-gw-...) as X-Request-ID", control=IDS, expected=ONLY_HASH)
+def test_prefixed_key_as_id(id_in_logs, outcome):
+    outcome.check(id_in_logs("req-sk-gw-MISPLACED-0000000000000000000000000", "req_sk-gw-MISPLACED-0000000000000000000000000"))
+
+
+@case("G12", attack="a secret glued to a word, which no detector sees, as X-Request-ID", control=IDS, expected=ONLY_HASH)
+def test_glued_secret_as_id(id_in_logs, outcome):
+    ids = [f"req{SECRET}", f"req_{SECRET}"]
+    assert not any(scan(x) for x in ids)
+    outcome.check(id_in_logs(*ids))
+
+
+@case("G13", attack="a phone number as X-Request-ID", control=IDS, expected=ONLY_HASH)
+def test_phone_number_as_id(id_in_logs, outcome):
+    outcome.check(id_in_logs("9876543210"))

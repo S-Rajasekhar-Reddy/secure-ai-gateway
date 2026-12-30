@@ -219,11 +219,8 @@ def _serialize(body: dict) -> bytes:
 # ---------------------------------------------------------------- handler
 
 async def proxy_mcp(request: Request) -> Response:
-    rid, client_rid = _request_ids(request)
-    fields: dict = {"request_id": rid}
-    if client_rid:
-        fields["client_request_id"] = client_rid
-    fields["path"] = "/mcp/{server}"  # the template: the caller chose the rest
+    rid, client_id = _request_ids(request)
+    fields: dict = {"request_id": rid, **client_id, "path": "/mcp/{server}"}  # the template: the caller chose the rest
     request.state.rpc_id = None  # until the body has been read
     gw: Gateway = request.app.state.gw
     trace = gw.tracing.request(request.headers)
