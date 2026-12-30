@@ -2,19 +2,19 @@
 #   make image            # builds secure-ai-gateway:<git sha>
 # The config is not baked in: mount it at /etc/gateway/gateway.yaml (the Helm chart uses a ConfigMap).
 
-FROM python:3.12-slim AS build
-WORKDIR /src
-COPY pyproject.toml LICENSE ./
-COPY gateway ./gateway
-# Build wheels for the gateway and every dependency, so the runtime stage needs no compiler or cache.
-RUN pip wheel --no-cache-dir --wheel-dir /wheels .
-
 FROM python:3.12-slim
 RUN useradd --system --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin gateway
-COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --no-compile /wheels/* && rm -rf /wheels
+WORKDIR /app
+# Exactly the versions the tests ran with (`make lock`), each file checked against its hash. Wheels only,
+# so nothing is compiled and no unlocked build tool is fetched.
+COPY requirements.lock ./
+RUN pip install --no-cache-dir --no-compile --require-hashes --only-binary :all: -r requirements.lock
+# The gateway is copied, not built into a package, for the same reason.
+COPY LICENSE ./
+COPY gateway ./gateway
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
     GATEWAY_CONFIG=/etc/gateway/gateway.yaml
 USER 10001:10001
 EXPOSE 8080

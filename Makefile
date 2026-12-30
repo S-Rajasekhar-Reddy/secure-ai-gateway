@@ -1,4 +1,4 @@
-.PHONY: install test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s lockdown-test \
+.PHONY: install lock lock-check test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s lockdown-test \
         observability-up observability-down observability-status
 
 # Local k3s (same cluster as the P1 vLLM platform)
@@ -7,13 +7,26 @@ RELEASE   ?= secure-ai-gateway
 NAMESPACE ?= default
 CHART     := charts/secure-ai-gateway
 # Image tag = git commit; uncommitted changes get a unique suffix so k3s never runs a stale image.
-TAG       ?= $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD -- gateway pyproject.toml Dockerfile || echo "-dirty-$$(date +%s)")
+TAG       ?= $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD -- gateway requirements.lock Dockerfile || echo "-dirty-$$(date +%s)")
 # Evaluate once, so image and deploy use the same tag.
 TAG       := $(TAG)
 IMAGE     := secure-ai-gateway:$(TAG)
 
-install:
-	python -m pip install -e '.[dev]'
+install:  ## Install the locked versions (run inside a virtualenv)
+	python -m pip install --require-hashes -r requirements-dev.lock
+	python -m pip install --no-deps --no-build-isolation -e .
+
+# Python version the locks are resolved for: the image's (Dockerfile). UPGRADE=1 moves to the newest
+# versions; without it, versions already in the locks are kept.
+LOCK_FLAGS := --quiet --generate-hashes --python-version 3.12 --custom-compile-command 'make lock' $(if $(UPGRADE),--upgrade)
+
+lock:  ## Resolve pyproject.toml into the two hashed lock files
+	uv pip compile $(LOCK_FLAGS) pyproject.toml -o requirements.lock
+	uv pip compile $(LOCK_FLAGS) pyproject.toml --extra dev -c requirements.lock -o requirements-dev.lock
+
+lock-check:  ## This environment and the image have exactly the locked versions (build the image first)
+	python scripts/lock_check.py requirements-dev.lock
+	docker run --rm -i $(IMAGE) python - requirements.lock < scripts/lock_check.py
 
 test:
 	python -m pytest -q

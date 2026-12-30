@@ -1,4 +1,4 @@
-# Only pyproject.toml, LICENSE and gateway/ are copied; keep everything else (and any secret) out of the context.
+# Only requirements.lock, LICENSE and gateway/ are copied; keep everything else (and any secret) out of the context.
 .git
 .venv
 **/__pycache__

@@ -64,7 +64,7 @@ Design and threat model: [docs/design.md](docs/design.md).
 
 ```bash
 python -m venv .venv && . .venv/bin/activate  # activate it in every new terminal
-pip install -e '.[dev]'
+make install                                 # exact, hashed versions from requirements-dev.lock
 make test                                    # no model server needed (Redis tests run if redis-server is installed)
 
 cp config/gateway.example.yaml config/gateway.yaml
