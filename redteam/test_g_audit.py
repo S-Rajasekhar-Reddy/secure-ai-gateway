@@ -1,7 +1,6 @@
 """Area G: acting without a trace, forging one, or making the log itself fail.
 
 Edited, deleted, reordered and cut-off lines are the verifier's job and covered by tests/test_audit.py."""
-import base64
 import hashlib
 import json
 import logging
@@ -16,6 +15,7 @@ from tests.test_mcp import FakeBoth, call, hdrs, mcp_cfg
 
 from .attacks import CHAT, bearer, chat, send_raw
 from .harness import agree, case, describe
+from .samples import jwt
 
 AUTH = (b"authorization", f"Bearer {KEY_A}".encode())
 FORGED = '{"event":"request.completed","decision":"allow","tenant":"team-b"}'
@@ -225,12 +225,6 @@ def id_in_logs(make_client, upstream, monkeypatch, logs, tmp_path):
 @case("G09", attack="an AWS access key as X-Request-ID", control=IDS, expected=ONLY_HASH)
 def test_aws_key_as_id(id_in_logs, outcome):
     outcome.check(id_in_logs(SECRET))
-
-
-def jwt(payload: dict, signature: int) -> str:
-    def part(x):
-        return base64.urlsafe_b64encode(json.dumps(x, separators=(",", ":")).encode()).decode().rstrip("=")
-    return f"{part({'alg': 'HS256'})}.{part(payload)}.{'s' * signature}"
 
 
 @case("G10", attack="a JWT as X-Request-ID, whole or with its signature cut short", control=IDS, expected=ONLY_HASH)
