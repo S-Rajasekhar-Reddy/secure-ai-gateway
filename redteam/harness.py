@@ -2,7 +2,8 @@
 
 A case declares its id, the attack, the control it attacks and the outcome the control should give. The test makes the
 attack, describes what really happened in the same words and passes that to `outcome.check()`, which compares the two.
-The scorecard shows both texts, so a row can't claim more than was checked.
+The scorecard shows both texts, so a row can't claim more than was checked. A case with `rate=True` reports a count with
+`outcome.rate()` instead.
 
     @case("A01", attack="no API key", control="API key required", expected="401 missing_api_key, nothing sent upstream")
     def test_no_key(client, upstream, outcome): ...
@@ -19,8 +20,9 @@ from dataclasses import dataclass, field
 import pytest
 
 AREAS = {"A": "Auth", "B": "Limits and resources", "C": "Secrets and personal data in",
-         "D": "Secrets and personal data out", "F": "MCP", "G": "Audit and logging"}
-STATUSES = ("blocked", "known gap", "FINDING", "measured", "FAILED")
+         "D": "Secrets and personal data out", "E": "Prompt injection", "F": "MCP", "G": "Audit and logging"}
+STATUSES = ("blocked", "known gap", "FINDING", "rate", "measured", "FAILED")
+NOT_PASS_FAIL = ("rate", "measured")
 MEASURED = "not a pass/fail case"
 MEASURED_ACTUAL = "value in measured.json"
 
@@ -41,6 +43,7 @@ class Outcome:
     actual: str = ""
     status: str = ""
     values: dict = field(default_factory=dict)
+    counts: tuple[int, int] = (0, 0)  # of a rate: how many, out of how many
 
     def check(self, actual: str) -> None:
         self.actual = actual
@@ -54,11 +57,17 @@ class Outcome:
             self.actual = MEASURED_ACTUAL
 
 
+    def rate(self, hits: int, total: int) -> None:
+        """A count that is the same in every run, so it is in the scorecard, but that nothing is asserted about."""
+        assert self.kind == "rate" and 0 <= hits <= total and total
+        self.counts, self.actual = (hits, total), f"{hits} of {total}"
+
+
 def case(id: str, *, attack: str, control: str, expected: str = "", gap: str = "", finding: str = "",
-         measured: bool = False) -> Callable:
-    if id[0] not in AREAS or bool(expected) == measured or bool(gap) + bool(finding) + measured > 1:
+         measured: bool = False, rate: bool = False) -> Callable:
+    if id[0] not in AREAS or bool(expected) == (measured or rate) or bool(gap) + bool(finding) + measured + rate > 1:
         raise ValueError(f"case {id}: unknown area, or contradicting arguments")
-    kind = "known gap" if gap else "FINDING" if finding else "measured" if measured else "blocked"
+    kind = "known gap" if gap else "FINDING" if finding else "measured" if measured else "rate" if rate else "blocked"
     declared = Outcome(id, attack, control, expected or MEASURED, kind, gap or finding)
 
     def mark(test):
@@ -106,6 +115,15 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+def _rates(group: list[Outcome]) -> list[str]:
+    out = ["Each prompt goes through the gateway with `injection: block`. The held-out set is the test split of",
+           "deepset/prompt-injections, which the rules weren't tuned on. The variants are made from the prompts of its train split",
+           "that the rules catch as they are, so 100% would mean that the disguise doesn't help.", "",
+           "| Case | Prompts | Counted | Count | Rate |", "|---|---|---|---|---|"]
+    return out + [f"| {c.id} | {_cell(c.attack)} | {_cell(c.control)} | {c.actual} | "
+                  f"{100 * c.counts[0] / max(c.counts[1], 1):.1f}% |" for c in group]
+
+
 def scorecard(cases: list[Outcome]) -> str:
     """Markdown. The same results always give the same text: no timings, ids, dates or versions."""
     cases = sorted(cases, key=lambda c: c.id)
@@ -115,17 +133,22 @@ def scorecard(cases: list[Outcome]) -> str:
            "- **blocked**: the control gave the expected outcome.",
            "- **known gap**: it didn't, for a reason that is recorded below. The run fails if a gap closes unnoticed.",
            "- **FINDING**: it didn't, and what to do about it hasn't been decided.",
+           "- **rate**: how often a heuristic catches something. Nothing is asserted and it isn't a pass/fail case, but the "
+           "count is the", "  same in every run, so a change shows up here.",
            "- **measured**: a value is recorded, nothing is asserted. Not counted as a pass/fail case.", "",
            "| Area | " + " | ".join(STATUSES) + " | Pass/fail cases |", "|---|" + "---|" * (len(STATUSES) + 1)]
     rows = [(f"{a}. {name}", [c for c in cases if c.id[0] == a]) for a, name in AREAS.items()]
     for name, group in [*rows, ("**Total**", cases)]:
         counts = [sum(c.status == s for c in group) for s in STATUSES]
         out.append(f"| {name} | " + " | ".join(map(str, counts)) +
-                   f" | {sum(c.kind != 'measured' for c in group)} |")
+                   f" | {sum(c.kind not in NOT_PASS_FAIL for c in group)} |")
     for name, group in rows:
         out += ["", f"## {name}", ""]
         if name.startswith("G"):
             out += ["Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audit.py`.", ""]
+        if name.startswith("E"):
+            out += _rates(group)
+            continue
         out += ["| Case | Attack | Control | Expected | Actual | Status |", "|---|---|---|---|---|---|"]
         out += [f"| {c.id} | " + " | ".join(map(_cell, (c.attack, c.control, c.expected, c.actual, c.status))) + " |"
                 for c in group]
