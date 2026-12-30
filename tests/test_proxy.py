@@ -1,6 +1,10 @@
+import asyncio
 import json
 
+import httpx
 import pytest
+
+from gateway.asgi import create_starlette_app
 
 from .conftest import KEY_A, KEY_B, make_cfg
 
@@ -117,6 +121,103 @@ def test_body_too_large_without_content_length(client, upstream):
 def test_bad_bodies(client, upstream, content, ctype, status):
     r = client.post(CHAT, headers={**auth(), "content-type": ctype}, content=content)
     assert r.status_code == status and upstream.requests == []
+
+
+def with_extra(value: str) -> bytes:
+    """A valid chat request with one more field, whose value is raw JSON text."""
+    return json.dumps(chat())[:-1].encode() + b', "x": ' + value.encode() + b"}"
+
+
+def post_raw(client, content: bytes):
+    return client.post(CHAT, headers={**auth(), "content-type": "application/json"}, content=content)
+
+
+def tokens_held(client) -> float:
+    """What team-a's token bucket is short of being full (in-memory backend)."""
+    limiter = client.app.state.gw.limiter
+    limit = limiter.limits["team-a"].tokens_per_minute
+    return limit - limiter.backend.level("team-a:tokens", limit)
+
+
+@pytest.mark.parametrize("content", [
+    with_extra("9" * 5000),
+    with_extra("-" + "9" * 5000),
+    b"[" * 200_000,
+    b'{"a":' * 200_000,
+    with_extra("[" * 200_000 + "]" * 200_000),
+], ids=["5,000 digits", "5,000 digits, negative", "open lists", "open objects", "closed lists"])
+def test_json_the_parser_gives_up_on_is_400(make_client, upstream, content):
+    client = make_client(make_cfg(max_body_bytes=2_000_000))
+    r = post_raw(client, content)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_json"
+    assert upstream.requests == [] and tokens_held(client) == 0
+
+
+def test_nesting_near_the_limit_is_never_a_500(make_client):
+    """Parsing and writing JSON give up at almost the same depth, so sweep across it: 200 below, 400 above."""
+    client = make_client(make_cfg(max_body_bytes=100_000))
+    statuses = [post_raw(client, with_extra("[" * n + "]" * n)).status_code for n in range(9_900, 10_010)]
+    assert set(statuses) == {200, 400} and statuses == sorted(statuses)
+
+
+def test_body_that_parses_but_cannot_be_written_is_400(client, upstream, monkeypatch):
+    original = json.dumps
+
+    def dumps(obj, **kwargs):
+        if "messages" in obj:
+            raise RecursionError
+        return original(obj, **kwargs)
+    content = original(chat()).encode()
+    monkeypatch.setattr(json, "dumps", dumps)
+    r = post_raw(client, content)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_json"
+    assert upstream.requests == [] and tokens_held(client) == 0
+
+
+def test_accept_passes_byte_for_byte(upstream):
+    """Straight through ASGI: TestClient re-encodes header values that aren't ASCII."""
+    async def main():
+        app = create_starlette_app(make_cfg(), transport=httpx.MockTransport(upstream.handler))
+        incoming, sent = [json.dumps(chat()).encode()], []
+
+        async def receive():
+            if incoming:
+                return {"type": "http.request", "body": incoming.pop(), "more_body": False}
+            await asyncio.Event().wait()
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+                 "method": "POST", "path": CHAT, "raw_path": CHAT.encode(), "query_string": b"", "root_path": "",
+                 "scheme": "http", "client": ("test", 1), "server": ("test", 80),
+                 "headers": [(b"content-type", b"application/json"), (b"accept", b"\xff"),
+                             *((k.encode(), v.encode()) for k, v in auth().items())]}
+        async with app.router.lifespan_context(app):
+            await asyncio.wait_for(app(scope, receive, send), 5)
+        return sent[0]["status"]
+    assert asyncio.run(main()) == 200
+    assert [v for k, v in upstream.last.headers.raw if k.lower() == b"accept"] == [b"\xff"]
+
+
+def test_default_accept(client, upstream):
+    del client.headers["accept"]
+    assert client.post(CHAT, headers=auth(), json=chat()).status_code == 200
+    assert upstream.last.headers["accept"] == "application/json"
+
+
+def test_tokens_are_refunded_if_the_request_is_never_sent(client, upstream, monkeypatch, caplog):
+    """Whatever stops the request from being built, a 500 for something that was never sent costs nothing."""
+    caplog.set_level("INFO", logger="gateway.access")
+
+    def fail(*args, **kwargs):
+        raise UnicodeEncodeError("ascii", "\xff", 0, 1, "ordinal not in range(128)")
+    monkeypatch.setattr(client.app.state.gw.clients["local"], "build_request", fail)
+    r = client.post(CHAT, headers=auth(), json=chat())
+    assert r.status_code == 500 and upstream.requests == []
+    assert tokens_held(client) == 0
+    [line] = [json.loads(rec.getMessage()) for rec in caplog.records if rec.name == "gateway.access"]
+    assert line["tokens_reserved"] > 0 and line["tokens_charged"] == 0
 
 
 def test_duplicate_keys_resolved_before_forwarding(client, upstream):

@@ -50,7 +50,8 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
 3. Requests per minute (429), checked before the body is read so floods are refused cheaply.
 4. Require `Content-Type: application/json` (415) and enforce the body limit (413), both from the
    declared length and while streaming the body in.
-5. Parse JSON; require an object with a string `model` (400).
+5. Parse JSON; require an object with a string `model` (400). Numbers with more digits, or nesting deeper, than
+   Python's parser accepts are also a 400.
 6. Authorize: the model must be in the tenant's list (404, same response as an unknown model).
 7. Output policy: no `max_tokens` → the route's `default_max_tokens`; above `max_tokens_cap` → 400.
    Then content inspection of the request text (secrets/PII: redact, block with 400 `content_blocked`,
@@ -61,13 +62,14 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
 9. Route: model → upstream, optionally renaming the model for the upstream. Streams get
    `stream_options.include_usage` so the final chunk reports usage.
 10. Forward a **re-serialized** body with fresh headers. The client's key is never forwarded; the
-   upstream's own key (if any) comes from an env var.
+   upstream's own key (if any) comes from an env var. `Accept` is passed on byte for byte.
 11. Stream the response back, passing only `content-type` and `cache-control`. Upstream 5xx, 401 and
    403 become a generic 502. The usage chunk the gateway asked for is removed unless the client asked
    for it too; all other bytes pass unchanged.
 12. Settle tokens from `usage.total_tokens` (refund or extra charge; the bucket may go negative).
-   Upstream 4xx: full refund. No usage seen (e.g. client disconnected): the estimate stands. This runs
-   once per request, however the response ends (see "Clients that leave early").
+   Upstream 4xx, or an error before the request was sent: full refund. No usage seen (e.g. client
+   disconnected): the estimate stands. This runs once per request, however the response ends (see
+   "Clients that leave early").
 13. One JSON access-log line per request: request id, tenant, model, status, tokens reserved and
    charged, timings, bytes. No prompts, completions or keys. Unexpected errors still log and return
    an OpenAI-shaped 500. With tracing on, the line and the response (`x-trace-id`) carry the trace id.

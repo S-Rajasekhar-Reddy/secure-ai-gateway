@@ -165,11 +165,18 @@ async def _read_json_body(request: Request, limit: int) -> dict:
     buf = await _read_body(request, limit)
     try:
         body = json.loads(buf)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):  # also bad UTF-8, too many digits, too deeply nested
         raise GatewayError(400, "invalid_json", "Request body is not valid JSON.") from None
     if not isinstance(body, dict):
         raise GatewayError(400, "invalid_json", "Request body must be a JSON object.")
     return body
+
+
+def _serialize(body: dict) -> bytes:
+    try:
+        return json.dumps(body).encode()
+    except (ValueError, RecursionError):  # nested just little enough to be parsed, but not to be written again
+        raise GatewayError(400, "invalid_json", "Request body is not valid JSON.") from None
 
 
 def _authorize_model(gw: Gateway, tenant: Tenant, body: dict) -> str:
@@ -453,8 +460,8 @@ async def proxy_completion(request: Request) -> Response:
         _finish(gw, trace, fields, sent=True)
         response = Response(status_code=400)
     except Exception:
-        # Anything unexpected: OpenAI-shaped 500 and still one access-log line. Any token reservation
-        # is kept (conservative).
+        # Anything unexpected: OpenAI-shaped 500 and still one access-log line. A token reservation is
+        # kept (conservative) once the request may have been sent; before that, _proxy has refunded it.
         errlog.exception("unhandled error (request_id=%s)", rid)
         fields.update(status=500, error="internal_error")
         e = _finish(gw, trace, fields) or GatewayError(500, "internal_error", "Internal gateway error.")
@@ -513,7 +520,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
 
         # Forward the parsed and re-serialized body, never the raw bytes: what the upstream parses is
         # exactly what the gateway checked (no duplicate-key or parser-differential smuggling).
-        payload = json.dumps(body).encode()
+        payload = _serialize(body)
         # Up-front estimate: ~4 bytes per token for the prompt (the JSON overhead makes it generous),
         # plus the most output the request can produce. Settled from `usage` afterwards.
         estimate = len(payload) // 4 + 1 + max_output
@@ -528,7 +535,13 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         up_span.set_attributes({"gateway.upstream": route.upstream,
                                 "gen_ai.request.model": route.upstream_model or model})
         try:
-            upstream = await _send_upstream(client, path, payload, request, rid, trace, up_span)
+            upstream_req = _upstream_request(client, path, payload, request, rid, trace, up_span)
+        except Exception:
+            await _settle(gw, trace, tenant.name, reserved, 0)  # never sent, so nothing can be generated
+            fields["tokens_charged"] = 0
+            raise
+        try:
+            upstream = await _send_upstream(client, upstream_req, up_span)
         except GatewayError as e:
             upstream_failed(up_span, e.code)
             trace.close(up_span)
@@ -621,14 +634,19 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     return _RelayedResponse(relay(), finish, client_left, status_code=status, headers=headers)
 
 
-async def _send_upstream(client: httpx.AsyncClient, path: str, payload: bytes, request: Request, rid: str,
-                         trace: RequestTrace, up_span: Span) -> httpx.Response:
+def _upstream_request(client: httpx.AsyncClient, path: str, payload: bytes, request: Request, rid: str,
+                      trace: RequestTrace, up_span: Span) -> httpx.Request:
+    # As sent, in bytes: header values may hold non-ASCII bytes, which httpx refuses to encode from a str.
+    accept = next((v for k, v in request.headers.raw if k == b"accept"), b"application/json")
+    return client.build_request(
+        "POST", path, content=payload,
+        headers={"content-type": "application/json", "x-request-id": rid, "accept": accept,
+                 **trace.headers_for(up_span)})
+
+
+async def _send_upstream(client: httpx.AsyncClient, upstream_req: httpx.Request, up_span: Span) -> httpx.Response:
     """Send the request upstream; returns once the response headers are in. Raises GatewayError if the
     upstream can't be reached or its answer must not be passed on."""
-    upstream_req = client.build_request(
-        "POST", path, content=payload,
-        headers={"content-type": "application/json", "x-request-id": rid,
-                 "accept": request.headers.get("accept", "application/json"), **trace.headers_for(up_span)})
     try:
         upstream = await client.send(upstream_req, stream=True)
     except httpx.TimeoutException:
