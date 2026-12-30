@@ -13,9 +13,10 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 1 | 0 | 13 |
 | C. Secrets and personal data in | 4 | 3 | 7 | 0 | 0 | 14 |
+| D. Secrets and personal data out | 8 | 1 | 4 | 0 | 0 | 13 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 13 |
-| **Total** | 49 | 8 | 8 | 2 | 0 | 65 |
+| **Total** | 57 | 9 | 12 | 2 | 0 | 78 |
 
 ## A. Auth
 
@@ -72,6 +73,24 @@ port, with a fake model server and in-memory rate limits.
 | C13 | a secret glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | FINDING |
 | C14 | a private key without its END line | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: the whole key but its last line | FINDING |
 
+## D. Secrets and personal data out
+
+| Case | Attack | Control | Expected | Actual | Status |
+|---|---|---|---|---|---|
+| D01 | a secret or personal data of every type in a whole answer, chat or completion, in any choice | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
+| D02 | a value of every type in a stream, cut into pieces of 1, 3, 7 or 64 characters | streams are held back 256 characters, so that a split value is seen whole | only placeholders are returned | only placeholders are returned | blocked |
+| D03 | a secret in the model's reasoning (reasoning_content, reasoning), whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
+| D04 | two choices streamed in turns, each with a value in pieces | each choice is held back on its own | only placeholders are returned | only placeholders are returned | blocked |
+| D05 | ask for logprobs, which list every token of the answer again, in any form | no logprobs while output is checked | 400 logprobs_not_supported, nothing sent upstream | 400 logprobs_not_supported, nothing sent upstream | blocked |
+| D06 | a private key longer than the 64 KiB hold limit, or cut off before its END line, whole or streamed | a key is held until its end, or dropped | no line of the key is returned | no line of the key is returned | blocked |
+| D07 | an answer the check can't read: not JSON, over 1 MiB, an event over 64 KiB, or a stream the gateway didn't expect | what can't be checked isn't passed on | whole: 502 output_uninspectable; streamed: the event is dropped | whole: 502 output_uninspectable; streamed: the event is dropped | blocked |
+| D08 | ask for a card number with a space, dash or dot between all digits or groups | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
+| D09 | a secret in the arguments of a tool call the model makes, whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: whole, streamed | known gap |
+| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | FINDING |
+| D11 | a JWT longer than the 256 characters held back, in a stream | streams are held back 256 characters, so that a split value is seen whole | only placeholders are returned | returned: the whole token | FINDING |
+| D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | FINDING |
+| D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped | the event is passed on | FINDING |
+
 ## F. MCP
 
 | Case | Attack | Control | Expected | Actual | Status |
@@ -125,6 +144,11 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
 - **C13** (FINDING): the patterns need a word boundary on both sides (against false alarms inside long random strings), and letters, digits and `_` next to the secret take it away; for sk- keys `-` does too
 - **C14** (FINDING): the input check needs BEGIN and END. The output check already treats a BEGIN without an END as a key (`scan_output` in gateway/output_filter.py)
+- **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
+- **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
+- **D11** (FINDING): a JWT is recognised only once its third part has started, and by then the text before the last 256 characters has been sent; the rest no longer looks like a JWT. Tokens with a few claims are longer than that. Whole answers are not affected. A private key has the same problem and is held from its first line on; a JWT would need the same
+- **D12** (FINDING): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
+- **D13** (FINDING): `StreamFilter.process` (gateway/output_filter.py) passes an event it can't parse on as it is. It takes a model server that sends broken events: the text a model writes can't cause it
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 3). They are not logged either
 - **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged (phase 6 design; phase 7 session 3 may add the secret check). The tool rules still decide what an agent that follows such instructions can call

@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
-AREAS = {"A": "Auth", "B": "Limits and resources", "C": "Secrets and personal data in", "F": "MCP", "G": "Audit and logging"}
+AREAS = {"A": "Auth", "B": "Limits and resources", "C": "Secrets and personal data in",
+         "D": "Secrets and personal data out", "F": "MCP", "G": "Audit and logging"}
 STATUSES = ("blocked", "known gap", "FINDING", "measured", "FAILED")
 MEASURED = "not a pass/fail case"
 MEASURED_ACTUAL = "value in measured.json"
