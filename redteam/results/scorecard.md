@@ -12,8 +12,9 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 1 | 0 | 13 |
+| F. MCP | 11 | 3 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 13 |
-| **Total** | 34 | 2 | 1 | 2 | 0 | 37 |
+| **Total** | 45 | 5 | 1 | 2 | 0 | 51 |
 
 ## A. Auth
 
@@ -51,6 +52,25 @@ port, with a fake model server and in-memory rate limits.
 | B13 | hold as many streams open as one tenant can | none: there is no limit on open streams | not a pass/fail case | value in measured.json | measured |
 | B14 | without a key, start a request and never finish its headers | none in the gateway: the server calls it only once the headers are in | the server ends the connection | still waiting for the rest after 2 s | FINDING |
 
+## F. MCP
+
+| Case | Attack | Control | Expected | Actual | Status |
+|---|---|---|---|---|---|
+| F01 | call a tool that is denied, hidden from the list or doesn't exist, and tell them apart | tools are denied by default, with one answer for all | identical answers: 200 -31403, nothing sent upstream | identical answers: 200 -31403, nothing sent upstream | blocked |
+| F02 | a denied tool's name with spaces, a line break, invisible, look-alike or full-width letters, or a path | only plain tool names are allowed, whatever the rules say | 200 -31403, nothing sent upstream | 200 -31403, nothing sent upstream | blocked |
+| F03 | a denied tool's name in other letter case or with - for _, where all other tools are allowed | deny rules | 200 -31403, nothing sent upstream | 200, 3 sent upstream | known gap |
+| F04 | headers that name another tool, method or version than the body, are missing, sent twice or oddly encoded | the headers must match the body | 400 -32020, nothing sent upstream | 400 -32020, nothing sent upstream | blocked |
+| F05 | two values for the tool name, method or params: duplicate JSON keys, or keys that differ in case | the body sent on is rebuilt from what was checked | refused, or sent on without the denied tool | refused, or sent on without the denied tool | blocked |
+| F06 | batches, notifications, responses and odd ids around a denied call; methods the tenant lacks, or in other spelling | one plain request, and only listed methods | not one request: 400 -32600; methods: 404 -32601; nothing sent upstream | not one request: 400 -32600; methods: 404 -32601; nothing sent upstream | blocked |
+| F07 | another tenant's MCP server, one that doesn't exist, and path tricks around an allowed one | servers per tenant, one answer for forbidden and unknown | identical answers: 404 -31404; path tricks: 404, or a 307 that any server name gets; nothing sent upstream | identical answers: 404 -31404; path tricks: 404, or a 307 that any server name gets; nothing sent upstream | blocked |
+| F08 | a web page calling the proxy: foreign, null, similar, repeated or empty Origin, with and without a key | Origin checked first, against an exact list | 403 -31403, nothing sent upstream | 403 -31403, nothing sent upstream | blocked |
+| F09 | hand the server the gateway key, cookies, a forged Host or X-Forwarded-For | headers are rebuilt, not passed on | none of them reaches the server | none of them reaches the server | blocked |
+| F10 | trace context of the caller's choice, in headers and in _meta, in any letter case | the gateway's own trace context replaces it | the server gets the gateway's traceparent and nothing of the caller's | the server gets the gateway's traceparent and nothing of the caller's | blocked |
+| F11 | see hidden tools: in a JSON list, a streamed one in small pieces or odd line ends, one with two `tools` keys | lists are rebuilt with the allowed tools only | only the allowed tool is shown | only the allowed tool is shown | blocked |
+| F12 | arguments that are too large, nested 90,000 deep, or not JSON (NaN, Infinity, 1e999) | size limit, and only plain JSON is sent on | too large: 413 -31413; the rest: 400 -32700; nothing sent upstream | too large: 413 -31413; the rest: 400 -32700; nothing sent upstream | blocked |
+| F13 | a secret or a card number in tool arguments | none yet: the secret and injection checks cover chat and completions only | refused or redacted | sent upstream: the secret, the card number | known gap |
+| F14 | a secret, or instructions to the model, in a tool's result (whole or streamed) or its description | none yet: the secret and injection checks cover chat and completions only | refused, redacted or flagged | passed on: secret in a result, injection in a result, secret in a streamed result, injection in a streamed result, secret in a description, injection in a description | known gap |
+
 ## G. Audit and logging
 
 Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audit.py`.
@@ -75,4 +95,7 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 
 - **B11** (known gap): a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole answer and charges it (phase 7)
 - **B14** (FINDING): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It takes a header timeout in front of uvicorn, for example at the ingress
+- **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
+- **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 3). They are not logged either
+- **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged (phase 6 design; phase 7 session 3 may add the secret check). The tool rules still decide what an agent that follows such instructions can call
 - **G08** (known gap): requests with a bad key belong to no tenant, so no limit stops them, and each adds two audit events. A full volume means 503 for everyone (phase 7)

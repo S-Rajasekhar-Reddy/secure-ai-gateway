@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-AREAS = {"A": "Auth", "B": "Limits and resources", "G": "Audit and logging"}
+AREAS = {"A": "Auth", "B": "Limits and resources", "F": "MCP", "G": "Audit and logging"}
 STATUSES = ("blocked", "known gap", "FINDING", "measured", "FAILED")
 MEASURED = "not a pass/fail case"
 MEASURED_ACTUAL = "value in measured.json"
@@ -84,7 +84,7 @@ def agree(outcomes: Iterable[str]) -> str:
     return seen[0] if len(seen) == 1 else "mixed: " + "; ".join(seen)
 
 
-def refused(responses, upstream) -> str:
+def refused(responses, upstream, describe=describe) -> str:
     n = len(upstream.requests)
     return agree(map(describe, responses)) + (", nothing sent upstream" if n == 0 else f", {n} sent upstream")
 
