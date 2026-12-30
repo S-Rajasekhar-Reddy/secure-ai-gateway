@@ -20,6 +20,9 @@ config/*.yaml
 *.pem
 *.key
 
+# Values that differ from run to run; the scorecard next to it is tracked
+redteam/results/measured.json
+
 # Local tooling
 dump.rdb
 *.patch

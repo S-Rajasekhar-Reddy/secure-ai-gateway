@@ -1,4 +1,4 @@
-.PHONY: install lock lock-check test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test \
+.PHONY: install lock lock-check test redteam eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
 
@@ -41,6 +41,9 @@ lock-check:  ## This environment and both images have exactly the locked version
 
 test:
 	$(PY) -m pytest -q
+
+redteam:  ## Attack the gateway's controls; rewrites redteam/results/scorecard.md (and the untracked measured.json)
+	$(PY) -m pytest redteam -q --scorecard
 
 run:
 	GATEWAY_CONFIG=$${GATEWAY_CONFIG:-config/gateway.yaml} $(PY) -m uvicorn gateway.app:app --host 127.0.0.1 --port $${PORT:-8080}
