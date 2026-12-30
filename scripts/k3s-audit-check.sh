@@ -16,7 +16,13 @@ DENIED=60   # refused requests to send: 2 events each, so at least one checkpoin
 
 tmp=$(mktemp -d)
 pf=
-trap 'kill $pf 2>/dev/null || true; rm -rf "$tmp"' EXIT
+reader=   # the pod that reads the checkpoint volume, once it is created
+cleanup() {
+  kill $pf 2>/dev/null || true
+  [ -z "$reader" ] || kubectl -n "$OBS_NS" delete pod "$reader" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 fail() { echo "FAILED: $*"; exit 1; }
 
 kubectl -n "$NAMESPACE" port-forward "svc/$RELEASE" "$PORT:8080" >"$tmp/pf.log" 2>&1 & pf=$!
@@ -41,15 +47,21 @@ dir=$(kubectl -n "$NAMESPACE" exec "$pod" -- python -c \
 mkdir "$tmp/audit"
 kubectl -n "$NAMESPACE" exec "$pod" -- tar cf - -C "$dir" . | tar xf - -C "$tmp/audit"
 
-# The Collector's image has no shell, so a short-lived pod reads its volume.
+# The Collector's image has no shell, so a short-lived pod reads its volume. The pod sleeps and the file is
+# read with `exec`: attaching to a pod that only runs `cat` fails when `cat` is done before the attach.
+# (`kubectl logs` would work too, until the file is larger than the node's log rotation limit.)
 img=$(kubectl -n "$NAMESPACE" get "$pod" -o jsonpath='{.spec.containers[0].image}')
-kubectl -n "$OBS_NS" run audit-checkpoint-reader --rm -i --quiet --restart=Never --image="$img" \
+reader=audit-checkpoint-reader-$$
+kubectl -n "$OBS_NS" run "$reader" --quiet --restart=Never --image="$img" \
   --image-pull-policy=Never --overrides='{"spec":{"automountServiceAccountToken":false,
+    "activeDeadlineSeconds":120,"terminationGracePeriodSeconds":0,
     "containers":[{"name":"r","image":"'"$img"'","imagePullPolicy":"Never",
-      "command":["cat","/c/audit-checkpoints.jsonl"],
+      "command":["sleep","120"],
       "volumeMounts":[{"name":"c","mountPath":"/c","readOnly":true}]}],
-    "volumes":[{"name":"c","persistentVolumeClaim":{"claimName":"audit-checkpoints","readOnly":true}}]}}' \
-  > "$tmp/checkpoints.jsonl"
+    "volumes":[{"name":"c","persistentVolumeClaim":{"claimName":"audit-checkpoints","readOnly":true}}]}}' >/dev/null
+kubectl -n "$OBS_NS" wait --for=condition=Ready "pod/$reader" --timeout=60s >/dev/null || fail "the reader pod didn't start"
+kubectl -n "$OBS_NS" exec "$reader" -- cat /c/audit-checkpoints.jsonl > "$tmp/checkpoints.jsonl"
+[ -s "$tmp/checkpoints.jsonl" ] || fail "no checkpoints on the Collector's volume"
 
 echo; echo "== untouched"
 "$PY" scripts/verify_audit.py "$tmp/audit" --checkpoints "$tmp/checkpoints.jsonl" || fail "the untouched log didn't verify"
