@@ -6,12 +6,14 @@ GATEWAY_URL is the proxy's base (default http://localhost:8080/mcp), MCP_SERVER 
 config (default demo-tools). Tool rules expected for that server:
 
     GATEWAY_KEY           allow: ["*"]
-    GATEWAY_KEY_LIMITED   allow: [echo, add, count, fail, region_status, "read_*"]   deny: ["read_secret*"]
+    GATEWAY_KEY_LIMITED   allow: [echo, add, count, fail, region_status, "read_*"]   deny: ["read_secret*", "delete_*"]
 
-Checks what each key can see and call, that a denied delete_everything never reaches the server, and how the SDK's
-client shows the gateway's own errors. The audit log is checked separately.
+Checks what each key can see and call, that a denied delete_everything never reaches the server, and that the SDK's
+client shows the gateway's own errors. With REQUESTS_FILE set, writes one JSON line per request there, with the ids
+from the response headers, for scripts/mcp_check.py to look up in the audit log and in Tempo.
 """
 import asyncio
+import json
 import os
 import sys
 
@@ -25,6 +27,7 @@ KEY, LIMITED = os.environ["GATEWAY_KEY"], os.environ["GATEWAY_KEY_LIMITED"]
 TOOL_NOT_PERMITTED = -31403
 ALL = {"echo", "add", "read_note", "read_secret_note", "region_status", "count", "fail", "delete_everything"}
 failures = []
+requests = []
 
 
 def check(name, ok, detail=""):
@@ -37,7 +40,14 @@ class Connection:
     """`async with Connection(key) as client`: an SDK client that sends the gateway key."""
 
     def __init__(self, key, server=SERVER, mode="auto"):
-        self._http = httpx2.AsyncClient(headers={"authorization": f"Bearer {key}"}, timeout=20)
+        async def note(response):
+            sent, got = response.request.headers, response.headers
+            requests.append({"who": {KEY: "full", LIMITED: "limited"}.get(key), "server": server,
+                             "method": sent.get("mcp-method"), "name": sent.get("mcp-name"),
+                             "status": response.status_code, "request_id": got.get("x-request-id"),
+                             "trace_id": got.get("x-trace-id")})
+        self._http = httpx2.AsyncClient(headers={"authorization": f"Bearer {key}"}, timeout=20,
+                                        event_hooks={"response": [note]})
         self._client = Client(streamable_http_client(f"{BASE}/{server}", http_client=self._http), mode=mode)
 
     async def __aenter__(self):
@@ -64,13 +74,14 @@ def flat(e):
 
 
 async def shown_as(key, server=SERVER):
-    """What a program using the SDK sees when the gateway refuses it."""
+    """What a program using the SDK sees when the gateway refuses it: (error code, text)."""
     try:
         async with Connection(key, server, mode="2026-07-28") as c:
             await c.list_tools()
     except Exception as e:
-        return "; ".join(f"{type(x).__name__} {getattr(x, 'code', '')}: {x}" for x in flat(e))
-    return "no error"
+        [e] = flat(e)
+        return getattr(e, "code", None), f"{type(e).__name__}: {e}"
+    return None, "no error"
 
 
 async def deletions(client):
@@ -114,11 +125,15 @@ async def main():
         check("11 unknown tool looks the same", denied is not None and denied.code == TOOL_NOT_PERMITTED, repr(denied))
         check("12 still usable after a denial", (await limited.call_tool("add", {"a": 2, "b": 3})).content[0].text == "5")
 
-    for name, args in (("13 wrong key", ("sk-gw-wrong",)), ("14 unknown server", (KEY, "no-such-server"))):
-        text = await shown_as(*args)
-        check(f"{name}: the SDK reports an error", text != "no error", text)
+    for name, want, args in (("13 wrong key", -31401, ("sk-gw-wrong",)),
+                             ("14 unknown server", -31404, (KEY, "no-such-server"))):
+        code, text = await shown_as(*args)
+        check(f"{name}: the SDK shows the gateway's error", code == want, f"{code} {text}")
 
 
 asyncio.run(main())
+if path := os.environ.get("REQUESTS_FILE"):
+    with open(path, "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in requests)
 print(f"\n{'ALL PASSED' if not failures else 'FAILED: ' + ', '.join(failures)}")
 sys.exit(1 if failures else 0)

@@ -1,4 +1,5 @@
-"""Errors returned to clients, in the OpenAI error shape so existing SDKs surface them cleanly."""
+"""Errors returned to clients: in the OpenAI error shape for chat, as JSON-RPC errors for MCP, so that existing SDKs
+surface them cleanly."""
 from __future__ import annotations
 
 from starlette.responses import JSONResponse
@@ -35,10 +36,21 @@ class GatewayError(Exception):
                           "code": self.code, "request_id": request_id}}
         return JSONResponse(body, status_code=self.status, headers={**self.headers, "x-request-id": request_id})
 
+    def rpc_error(self, request_id: str) -> dict:
+        """The JSON-RPC error object for MCP clients. Many show only this, not the HTTP status, so the code holds
+        it: -31401 for a 401 (docs/design.md, Decisions)."""
+        return {"code": -31000 - self.status, "message": self.message,
+                "data": {"error": self.code, "request_id": request_id}}
+
+    def rpc_response(self, request_id: str, rpc_id: str | int | None) -> JSONResponse:
+        """`rpc_id` is the caller's JSON-RPC id, or None if it isn't known (yet). It is then sent as null: the
+        Python SDK's client doesn't recognise an error without the field."""
+        body = {"jsonrpc": "2.0", "id": rpc_id, "error": self.rpc_error(request_id)}
+        return JSONResponse(body, status_code=self.status, headers={**self.headers, "x-request-id": request_id})
+
 
 class RpcError(GatewayError):
-    """A refusal by the MCP proxy in the JSON-RPC error shape MCP clients expect. `request_id` in response()
-    goes into a header only; the body carries the caller's JSON-RPC id, if a valid one could be read."""
+    """A refusal by the MCP proxy that has a JSON-RPC or MCP error code of its own."""
 
     def __init__(self, status: int, code: str, rpc_code: int, message: str, *, denial: str,
                  rpc_id: str | int | None = None, data: dict | None = None) -> None:
@@ -47,9 +59,8 @@ class RpcError(GatewayError):
         self.rpc_id = rpc_id
         self.data = data
 
-    def response(self, request_id: str) -> JSONResponse:
-        error: dict = {"code": self.rpc_code, "message": self.message}
-        if self.data is not None:
-            error["data"] = self.data
-        body = {"jsonrpc": "2.0", **({} if self.rpc_id is None else {"id": self.rpc_id}), "error": error}
-        return JSONResponse(body, status_code=self.status, headers={**self.headers, "x-request-id": request_id})
+    def rpc_error(self, request_id: str) -> dict:
+        return {"code": self.rpc_code, "message": self.message, **({} if self.data is None else {"data": self.data})}
+
+    def rpc_response(self, request_id: str, rpc_id: str | int | None) -> JSONResponse:
+        return super().rpc_response(request_id, self.rpc_id if rpc_id is None else rpc_id)

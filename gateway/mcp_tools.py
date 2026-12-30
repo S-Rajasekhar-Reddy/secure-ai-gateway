@@ -49,15 +49,16 @@ def decide(rules: ToolRules, name: str) -> tuple[bool, str]:
     return False, DEFAULT_DENY
 
 
-def log_fields(cfg: GatewayConfig, server: str, name: str) -> dict:
-    """How a called tool appears in the audit and access logs. The caller chose the name, so it is written out only
-    if it matches a rule configured for this server, any tenant's. Otherwise a short hash and the length still
-    tell repeated calls apart and can be compared with a suspected name."""
+def log_fields(cfg: GatewayConfig, server: str, name: str, allowed: bool) -> dict:
+    """How a called tool appears in the audit and access logs. An allowed one by its name. A denied name is the
+    caller's own text, so it is written out only if it matches a rule configured for this server, any tenant's; a
+    bare `*` doesn't count, because it matches everything. Otherwise a short hash and the length still tell
+    repeated calls apart and can be compared with a suspected name."""
     if not _TOOL_NAME.fullmatch(name):
         return {"tool_ref": INVALID_NAME}
     configured = (p for t in cfg.tenants if server in t.mcp
                   for p in (*t.mcp[server].tools.allow, *t.mcp[server].tools.deny))
-    if any(_matches(p, name) for p in configured):
+    if allowed or any(p != "*" and _matches(p, name) for p in configured):
         return {"tool": name}
     return {"tool_ref": "unlisted", "tool_sha256_prefix": hashlib.sha256(name.encode()).hexdigest()[:12],
             "tool_length": len(name)}

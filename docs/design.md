@@ -157,6 +157,7 @@ hashes per tenant, and multi-region.
 | Denied MCP method → 404 `-32601` | The spec's answer for a method that doesn't exist, so callers can't tell the two apart | Less helpful to someone whose config is wrong (the audit log has the reason) |
 | Denied tool call = JSON-RPC error inside HTTP 200 | MCP clients show it as a tool error the agent can handle | Not visible as an HTTP error code in plain access logs (the audit log has it) |
 | The code of that error is `-31403` | The spec wants new codes outside `-32768` to `-32000`. None of the official SDKs uses this one (read 30 Dec: Python `mcp` 2.4.1, TypeScript `core`/`client`/`server` 2.6.0 and `sdk` 1.32.3). Outside the range Python uses `-32800` and `0`; TypeScript 1.x puts HTTP statuses in `error.code`, so a plain `403` could be misread | A number only this gateway's documentation explains |
+| All gateway errors on `/mcp` are JSON-RPC errors, code `-31000` minus the HTTP status | SDK clients show the code and text of a JSON-RPC error but hide the HTTP status and any other body | `-31403` means two things, a denied tool (HTTP 200) and a refused `Origin` (HTTP 403, with `data`); `/mcp` and chat have different error bodies |
 | Filtered `tools/list` answers are always `cacheScope: private` | A shared cache may give a `public` result to any caller, so one tenant could get another's list | Shared caches can't help, even for tenants with the same rules |
 | A denied tool is named in the logs only if a rule for that server matches it | The caller chose the name, so it can hold anything. Names an operator configured are the ones worth reading | Other names are a 12-character hash and a length, to compare with a suspected name. A broad pattern (`*` for any tenant) matches, and so logs, every valid name |
 
@@ -330,8 +331,9 @@ results table.
   are counted, not named. `request.completed` adds `tool_outcome`: `ok`, `is_error` (the tool reported a failure),
   `rpc_error`, `input_required`, or `unknown` (the answer was cut off, unreadable, or over 1 MiB). A denied call
   has status 200 and decision `deny`.
-- **Tool names in the logs:** `tool` holds the name only if a rule configured for that server, any tenant's allow or
-  deny, matches it. Otherwise `tool_ref: unlisted` with `tool_sha256_prefix` (12 hex characters) and `tool_length`, or
+- **Tool names in the logs:** `tool` holds the name of an allowed call, and that of a denied one only if a rule
+  configured for that server, any tenant's allow or deny, matches it. A bare `*` doesn't count: it would match
+  whatever the caller made up. Otherwise `tool_ref: unlisted` with `tool_sha256_prefix` (12 hex characters) and `tool_length`, or
   `tool_ref: invalid_name` for one that isn't a valid tool name.
 - **Schema v1 (JSON lines):** `v`, `seq`, `ts`, `instance`, `event`, `prev`, `hash` on every line; `request_id`,
   `trace_id`, `tenant`, `model`, `decision`, `reason` where they apply; and event-specific fields (finding
@@ -422,15 +424,29 @@ results table.
   (4 MiB at most), so an answer that can't be read becomes a 502. SSE is filtered event by event as it arrives;
   comments become empty keep-alives and unknown fields are dropped, so a client that splits lines differently can't
   find an event the gateway didn't see. An event that can't be read, or is over 4 MiB, is not passed on: the stream
-  ends with JSON-RPC error `-32603`. Pages are filtered one by one and `nextCursor` is kept, so a page can be empty.
+  ends with the JSON-RPC error a 502 would have had (`-31502`). Pages are filtered one by one and `nextCursor` is kept, so a page can be empty.
 - **Same key in two spellings:** `{"name": "a", "Name": "b"}` is refused for the keys that are checked. Go's standard
   JSON parser ignores case, so an upstream could read the one that wasn't checked.
-- **Error bodies:** what is wrong with the JSON-RPC message is answered with a JSON-RPC error carrying the caller's id;
-  everything else (Origin, key, limits, server, size, upstream failures) uses the gateway's own error shape, which
-  the spec allows for intermediaries. The Python SDK's client (2.4.1, checked 30 Dec) doesn't show their text: 401,
-  403, 429 and 502 all become `-32603 Server returned an error response` and 404 becomes `-32601 Not Found`. In its
-  default mode a 502 on the first request is even reported as `-32020 Missing MCP-Protocol-Version header`, because
-  the client then tries the older handshake. It does show JSON-RPC errors sent with any status.
+- **Error bodies (changed 30 Dec):** every error the gateway itself sends on `/mcp` is a JSON-RPC error with the real
+  HTTP status. The headers are the same as for chat: `Retry-After`, `x-ratelimit-*`, `x-request-id`, `x-trace-id`.
+  - What is wrong with the JSON-RPC message has the JSON-RPC or MCP code named above. Everything else (Origin, key,
+    limits, server, media type, size, upstream failures, audit log) has `-31000` minus the HTTP status, e.g. `-31401`,
+    `-31429`, `-31502`, and `data: {"error": <the gateway's code, as in the logs>, "request_id": ...}`.
+  - `id` is the caller's once the body has been parsed, else `null`. So it is always `null` for 401, 403 and 429, which
+    are decided before the body is read. The Python SDK's client needs the field: without it, it takes the body for
+    something else and shows a generic error. (MCP's TypeScript schema has `id` optional and not `null`; that client
+    puts the whole body in its error text for every status here, so nothing is lost there. Read, not run: 2.6.0.)
+  - `-31403` has two uses: a tool the tenant may not call (HTTP 200, no `data`) and an `Origin` that isn't allowed
+    (HTTP 403, `data.error: origin_not_allowed`). Only a request with an `Origin` header can get the second.
+  - What a program using the Python SDK's client (2.4.1) shows, tested in `tests/test_mcp_sdk.py`: for 401, 403, 404,
+    429, 502 and 503, the gateway's code, text and `data`. Before this change it was `-32603 Server returned an error
+    response` for all of them but 404 (`-32601 Not Found`).
+  - **One case is still misleading.** In its default mode (`auto`) that client starts with `server/discover`, and takes
+    any error except `-32022` as the sign of an older server. It then sends the older `initialize`, and shows the
+    answer to that. For a 401, 403, 404, 429 or 503 the second answer is the same error. But if the MCP server is
+    down, the first request gets the 502 and `initialize` is refused earlier, for its missing version header: the
+    program sees `-32020 Missing MCP-Protocol-Version header` and nothing about the 502. No error body can prevent
+    that. `Client(..., mode="2026-07-28")` skips the probe and shows the 502; the gateway's logs have both requests.
 - **Changed from the 28 Dec design:** `ping` is not a default method (this revision removed it); a missing version
   header is `-32020`; `Origin` moved to the front; the denied-tool code is `-31403` (`-32003` is closed to new uses).
 - **Denied tool call response:** HTTP 200 with JSON-RPC error `-31403`, message `Tool not permitted`, so standard MCP
@@ -442,7 +458,10 @@ results table.
 - **Testing:** unit tests use a fake upstream, plus one SSE test over real connections (uvicorn on both sides).
   `deploy/mcp-demo/server.py` is a small server on the official Python SDK 2.x (`mcp` package) with harmless tools and a
   `delete_everything` that only counts its calls. `scripts/live_check_mcp.py` runs the SDK's client through the
-  gateway against it; the test suite does this locally, session 6 does it on k3s. That server never streams
+  gateway against it: locally in the test suite, and on k3s with `make mcp-check-k3s`, which also looks up the audit
+  events and traces of those calls (`scripts/mcp_check.py`). On k3s the server has its own image (same pinned base,
+  own hashed lock) and a NetworkPolicy that admits only the gateway. It exports no spans, so an MCP trace ends at the
+  gateway's `upstream` span. That server never streams
   `tools/list`, so filtering a streamed list is covered by unit tests only.
 
 **Known limits**

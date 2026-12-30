@@ -25,17 +25,34 @@ config:
       upstream: p1-vllm
       default_max_tokens: 1024
       max_tokens_cap: 4096       # P1's max_model_len is 8192 (prompt + output)
+  mcp:
+    servers:
+      demo-tools:                # from `make mcp-demo-deploy`; until then, calls to it get a 502
+        url: http://mcp-demo.default.svc.cluster.local:8000/mcp
   tenants:
-    # Both keys are PUBLIC (in this repo): local cluster only.
+    # All three keys are PUBLIC (in this repo): local cluster only.
     - name: demo                 # sk-gw-demo-local-only-do-not-use-in-shared-clusters
       key_sha256: [40a1b84c14c637908972bd218b4f738a7fd7cefc97d0b5eec69e535ac2498f39]
       models: [Qwen/Qwen3-8B-FP8]
+      mcp:
+        demo-tools: {tools: {allow: ["*"]}}
     - name: livecheck            # sk-gw-livecheck-local-only-do-not-use-in-shared-clusters
       key_sha256: [b4f2767e1b71d055d4eb4b466952da27366c55082d8117c51ac32f37267b082b]
       models: [Qwen/Qwen3-8B-FP8]
       limits:                    # what scripts/live_check.py expects
         requests_per_minute: 4
         tokens_per_minute: 4000
+    - name: mcpcheck             # sk-gw-mcpcheck-local-only-do-not-use-in-shared-clusters
+      key_sha256: [0f73bdd4257b5486beeba15ca2cd414de0c767aafcfa711acff4c5b65ea72ffd]
+      models: [Qwen/Qwen3-8B-FP8]   # a tenant needs one; the check calls no model
+      limits:
+        requests_per_minute: 120
+        tokens_per_minute: 1000
+      mcp:                       # what scripts/live_check_mcp.py expects of the limited key
+        demo-tools:
+          tools:
+            allow: [echo, add, count, fail, region_status, "read_*"]
+            deny: ["read_secret*", "delete_*"]
 
 audit:
   persistence:

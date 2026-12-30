@@ -1,4 +1,5 @@
-.PHONY: install lock lock-check test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s lockdown-test \
+.PHONY: install lock lock-check test eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test \
+        mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
 
 # The repo's virtualenv if there is one, activated or not; else python3. Exported for scripts/*.sh.
@@ -15,6 +16,11 @@ TAG       ?= $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD --
 TAG       := $(TAG)
 IMAGE     := secure-ai-gateway:$(TAG)
 
+# The MCP test server. Its tag is the last commit that changed it, so not every gateway commit needs a new import.
+MCP_DIR   := deploy/mcp-demo
+MCP_TAG   := $(shell git log -1 --format=%h -- $(MCP_DIR))$(shell test -z "$$(git status --porcelain -- $(MCP_DIR))" || echo "-dirty-$$(date +%s)")
+MCP_IMAGE ?= mcp-demo:$(MCP_TAG)
+
 install:  ## Install the locked versions (run inside a virtualenv)
 	$(PY) -m pip install --require-hashes -r requirements-dev.lock
 	$(PY) -m pip install --no-deps --no-build-isolation -e .
@@ -23,13 +29,15 @@ install:  ## Install the locked versions (run inside a virtualenv)
 # versions; without it, versions already in the locks are kept.
 LOCK_FLAGS := --quiet --generate-hashes --python-version 3.12 --custom-compile-command 'make lock' $(if $(UPGRADE),--upgrade)
 
-lock:  ## Resolve pyproject.toml into the two hashed lock files
+lock:  ## Resolve pyproject.toml into two hashed lock files, and the MCP test server's from the second
 	$(PY) -m uv pip compile $(LOCK_FLAGS) pyproject.toml -o requirements.lock
 	$(PY) -m uv pip compile $(LOCK_FLAGS) pyproject.toml --extra dev -c requirements.lock -o requirements-dev.lock
+	$(PY) -m uv pip compile $(LOCK_FLAGS) $(MCP_DIR)/requirements.in -c requirements-dev.lock -o $(MCP_DIR)/requirements.lock
 
-lock-check:  ## This environment and the image have exactly the locked versions (build the image first)
+lock-check:  ## This environment and both images have exactly the locked versions (build the images first)
 	$(PY) scripts/lock_check.py requirements-dev.lock
 	docker run --rm -i $(IMAGE) python - requirements.lock < scripts/lock_check.py
+	docker run --rm -i $(MCP_IMAGE) python - requirements.lock < scripts/lock_check.py
 
 test:
 	$(PY) -m pytest -q
@@ -58,6 +66,17 @@ deploy: chart-lint image-import  ## Build, import and install/upgrade the gatewa
 	  --set image.tag=$(TAG) --wait --timeout 3m
 	kubectl -n $(NAMESPACE) get pods -l app.kubernetes.io/instance=$(RELEASE)
 
+mcp-demo-image:  ## Build the MCP test server's image
+	docker build -t $(MCP_IMAGE) $(MCP_DIR)
+
+mcp-demo-import: mcp-demo-image  ## Copy it from Docker into k3s's containerd
+	docker save $(MCP_IMAGE) | sudo k3s ctr -n k8s.io images import -
+
+mcp-demo-deploy: mcp-demo-import  ## Build, import and start the MCP test server, reachable only from the gateway
+	sed -e 's|$${IMAGE}|$(MCP_IMAGE)|' -e 's|$${RELEASE}|$(RELEASE)|' -e 's|$${NAMESPACE}|$(NAMESPACE)|' \
+	  $(MCP_DIR)/k8s.yaml | kubectl -n $(NAMESPACE) apply -f -
+	kubectl -n $(NAMESPACE) rollout status deployment/mcp-demo --timeout 2m
+
 undeploy:
 	helm uninstall $(RELEASE) -n $(NAMESPACE) --wait || echo "release $(RELEASE) not installed"
 
@@ -80,6 +99,9 @@ trace-check-k3s:  ## One request = one trace in Tempo, gateway spans plus vLLM's
 
 audit-check-k3s:  ## The deployed audit log verifies against its checkpoints; tampered copies don't (phase 6)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-audit-check.sh
+
+mcp-check-k3s:  ## MCP tool rules on the deployed gateway, with their audit events and traces (phase 6)
+	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-mcp-check.sh
 
 lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/lockdown-test.sh $${MODE:-on}

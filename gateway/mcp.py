@@ -11,9 +11,12 @@ MCP repeats the version, method and tool name in headers so that proxies can act
 the body while a proxy trusts the headers can be tricked, so the two must agree here, and what is sent on is
 derived from the body alone.
 
+Every error has a JSON-RPC body; its HTTP status and headers (Retry-After, x-ratelimit-*) are the same as for chat.
+
 Every refusal is an `mcp.denied` audit event with one of the reasons below (a bad key and a rate limit keep their
 own events, auth.denied and ratelimit.denied); every request ends in `request.completed`. Tool arguments and
-results are not logged or audited, and a tool's name only if a configured rule names it (mcp_tools.log_fields).
+results are not logged or audited, and a denied tool's name only if a configured rule names it
+(mcp_tools.log_fields).
 """
 from __future__ import annotations
 
@@ -64,9 +67,8 @@ _METHOD_NOT_FOUND = -32601
 _INVALID_PARAMS = -32602
 _HEADER_MISMATCH = -32020
 _UNSUPPORTED_VERSION = -32022
-_INTERNAL_ERROR = -32603
 # The gateway's own. The spec wants new codes outside -32768..-32000, and no official SDK uses this one
-# (docs/design.md, Decisions).
+# (docs/design.md, Decisions). An Origin's 403 has the same code, with `data`.
 TOOL_NOT_PERMITTED = -31403
 
 _TRACE_CONTEXT_KEYS = frozenset({"traceparent", "tracestate", "baggage"})
@@ -222,6 +224,7 @@ async def proxy_mcp(request: Request) -> Response:
     if client_rid:
         fields["client_request_id"] = client_rid
     fields["path"] = "/mcp/{server}"  # the template: the caller chose the rest
+    request.state.rpc_id = None  # until the body has been read
     gw: Gateway = request.app.state.gw
     trace = gw.tracing.request(request.headers)
     if trace.trace_id:
@@ -237,7 +240,7 @@ async def proxy_mcp(request: Request) -> Response:
         errlog.exception("unhandled error (request_id=%s)", rid)
         fields.update(status=500, error="internal_error", outcome="error")
         e = _finish(gw, trace, fields) or GatewayError(500, "internal_error", "Internal gateway error.")
-        response = e.response(rid)
+        response = e.rpc_response(rid, request.state.rpc_id)
     if trace.trace_id:
         response.headers["x-trace-id"] = trace.trace_id
     return response
@@ -252,6 +255,7 @@ async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Reque
         e.denial = BAD_REQUEST
         raise
     body = _parse_request(buf)
+    request.state.rpc_id = body["id"]
     method = body["method"]
     if method in METHODS:
         fields["method"] = method
@@ -267,7 +271,7 @@ async def _checked_body(gw: Gateway, tenant: Tenant, server: str, request: Reque
     if method == "tools/call":
         name = body["params"]["name"]
         allowed, rule = decide(access.tools, name)
-        fields.update(log_fields(gw.cfg, server, name), tool_rule=rule)
+        fields.update(log_fields(gw.cfg, server, name, allowed), tool_rule=rule)
         if not allowed:
             # Inside a 200, so that MCP clients hand it to the agent. The same for a tool that doesn't exist.
             raise RpcError(200, "tool_not_permitted", TOOL_NOT_PERMITTED, "Tool not permitted", denial=TOOL_DENIED,
@@ -333,7 +337,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         e = _finish(gw, trace, fields, audited=audited) or e
         if e.status != 429:
             e.headers = {**rl_headers, **e.headers}
-        return e.response(rid)
+        return e.rpc_response(rid, request.state.rpc_id)
     if whole is None:
         return _relay(gw, trace, up_span, upstream, rid, fields, rl_headers, elapsed_ms, body,
                       tenant.mcp[server].tools)
@@ -341,7 +345,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     fields.update(status=upstream.status_code, stream=False, outcome="relayed", bytes_out=len(whole),
                   latency_ms=elapsed_ms())
     if e := _finish(gw, trace, fields):
-        return e.response(rid)
+        return e.rpc_response(rid, body["id"])
     return Response(whole, upstream.status_code, {**rl_headers, **_LIST_HEADERS, "x-request-id": rid},
                     media_type="application/json")
 
@@ -360,13 +364,17 @@ def _record_list(gw: Gateway, fields: dict, counts: ListCounts) -> None:
         raise audit_unavailable()
 
 
+def _unusable_list(upstream_status: int) -> GatewayError:
+    return GatewayError(502, "upstream_error", "The MCP server returned an unusable tool list.",
+                        log_fields={"upstream_status": upstream_status})
+
+
 async def _filtered_list(gw: Gateway, upstream: httpx.Response, rules: ToolRules, fields: dict) -> bytes:
     """A JSON answer to tools/list, read whole and filtered before anything is sent."""
     try:
         body, counts = await filter_list_json(upstream.aiter_bytes(), rules)
     except Unreadable:
-        raise GatewayError(502, "upstream_error", "The MCP server returned an unusable tool list.",
-                           log_fields={"upstream_status": upstream.status_code}) from None
+        raise _unusable_list(upstream.status_code) from None
     except httpx.TimeoutException:
         raise GatewayError(504, "upstream_timeout", "The MCP server timed out.") from None
     except httpx.HTTPError:
@@ -462,13 +470,13 @@ def _relay(gw: Gateway, trace: RequestTrace, up_span: Span, upstream: httpx.Resp
                 yield event
             return
         except Unreadable:
-            message = "The MCP server returned an unusable tool list."
-            fields.update(error="upstream_error", outcome="upstream_failed")
-            upstream_failed(up_span, "upstream_error")
+            failure = _unusable_list(status)
+            fields.update(error=failure.code, outcome="upstream_failed")
+            upstream_failed(up_span, failure.code)
         except GatewayError as e:  # the audit log can't be written
-            message = e.message
+            failure = e
             fields.update(error=e.code, outcome="error")
-        error = {"jsonrpc": "2.0", "id": body["id"], "error": {"code": _INTERNAL_ERROR, "message": message}}
+        error = {"jsonrpc": "2.0", "id": body["id"], "error": failure.rpc_error(rid)}
         yield b"event: message\ndata: " + json.dumps(error).encode() + b"\n\n"
 
     async def relay() -> AsyncIterator[bytes]:

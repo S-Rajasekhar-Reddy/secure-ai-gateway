@@ -1,0 +1,4 @@
+# What server.py imports. `make lock` turns this into requirements.lock, with the versions of requirements-dev.lock.
+mcp
+pydantic
+uvicorn

@@ -129,8 +129,8 @@ def check_refused(r, upstream, tmp_path, status, reason, rpc_code=None):
     """Refused with this status, nothing forwarded, and a denial plus the end of the request in the audit log."""
     assert r.status_code == status, r.text
     assert upstream.requests == []
-    if rpc_code is not None:
-        assert r.json()["error"]["code"] == rpc_code and r.json()["jsonrpc"] == "2.0"
+    if r.request.method != "HEAD":
+        assert r.json()["jsonrpc"] == "2.0" and r.json()["error"]["code"] == (rpc_code or -31000 - status)
     denied, completed = events(tmp_path)[-2:]
     assert (denied["event"], denied["decision"], denied["reason"]) == ("mcp.denied", "deny", reason)
     assert completed["event"] == "request.completed"
@@ -209,7 +209,11 @@ def test_traceparent_names_the_upstream_span(make_client, upstream):
     ("err429html", 502, "upstream_error")])
 def test_upstream_failures(mcp, tmp_path, server, status, code):
     r = post(mcp, rpc(), server=server)
-    assert r.status_code == status and r.json()["error"]["code"] == code and "/srv" not in r.text
+    assert r.status_code == status and "/srv" not in r.text
+    assert r.json() == {"jsonrpc": "2.0", "id": 1, "error": {
+        "code": -31000 - status, "message": r.json()["error"]["message"],
+        "data": {"error": code, "request_id": r.headers["x-request-id"]}}}
+    assert "x-ratelimit-limit-requests" in r.headers
     failed, completed = events(tmp_path)
     assert (failed["event"], failed["reason"], failed["server"]) == ("upstream.failed", code, server)
     assert (completed["decision"], completed["outcome"]) == ("error", "upstream_failed")
@@ -257,17 +261,29 @@ def test_only_post(mcp, upstream, tmp_path, method):
 def test_bad_key(mcp, upstream, tmp_path, key):
     r = post(mcp, rpc(), hdrs(authorization=key))
     assert r.status_code == 401 and upstream.requests == []
+    assert r.json()["id"] is None and r.json()["error"]["code"] == -31401  # refused before the body is read
+    assert r.json()["error"]["data"] == {"error": "invalid_api_key" if key else "missing_api_key",
+                                         "request_id": r.headers["x-request-id"]}
     assert [e["event"] for e in events(tmp_path)] == ["auth.denied", "request.completed"]
     assert events(tmp_path)[0]["server"] == "tools" and events(tmp_path)[1]["outcome"] == "refused"
 
 
 def test_requests_per_minute_are_shared_with_chat(make_client, upstream, tmp_path):
-    client = make_client(mcp_cfg(tmp_path, default_limits={"requests_per_minute": 2, "tokens_per_minute": 10_000}))
+    client = make_client(mcp_cfg(tmp_path, default_limits={"requests_per_minute": 2, "tokens_per_minute": 10_000}),
+                         span_exporter=InMemorySpanExporter())
     assert post(client, rpc()).status_code == 200
     client.post("/v1/chat/completions", json={"model": "nope"}, headers={"authorization": f"Bearer {KEY_A}"})
     r = post(client, rpc())
-    assert r.status_code == 429 and "retry-after" in r.headers and len(upstream.requests) == 1
-    assert [(e["event"], e.get("outcome")) for e in events(tmp_path)[-2:]] == [
+    assert r.status_code == 429 and len(upstream.requests) == 1
+    assert (r.json()["jsonrpc"], r.json()["id"], r.json()["error"]["code"]) == ("2.0", None, -31429)
+    assert r.json()["error"]["data"]["error"] == "requests_rate_limit_exceeded"
+    # Only the body differs from the chat API's 429.
+    chat = client.post("/v1/chat/completions", json={"model": "nope"}, headers={"authorization": f"Bearer {KEY_A}"})
+    assert chat.status_code == 429 and chat.json()["error"]["code"] == "requests_rate_limit_exceeded"
+    assert set(r.headers) == set(chat.headers) >= {
+        "retry-after", "retry-after-ms", "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests",
+        "x-ratelimit-reset-requests", "x-request-id", "x-trace-id"}
+    assert [(e["event"], e.get("outcome")) for e in events(tmp_path) if e["request_id"] == r.headers["x-request-id"]] == [
         ("ratelimit.denied", None), ("request.completed", "refused")]
 
 
@@ -277,7 +293,9 @@ def test_unknown_and_forbidden_servers_look_the_same(mcp, upstream, tmp_path):
         r = post(mcp, rpc(), hdrs(key=key), server=server)
         denied = check_refused(r, upstream, tmp_path, 404, "unknown_server")
         assert denied.get("server") == recorded
-        answers.append({**r.json()["error"], "request_id": None})
+        error = r.json()["error"]
+        assert error["data"].pop("request_id") == r.headers["x-request-id"]
+        answers.append(error)
     assert answers[0] == answers[1] == answers[2]
     assert "made-up" not in json.dumps(events(tmp_path))
 
@@ -303,7 +321,23 @@ def test_not_json(make_client, upstream, tmp_path, content, rpc_code):
     rpc(jsonrpc="1.0"), {**rpc(), "method": 5}, {**rpc(), "params": [1]}, {**rpc(), "params": None}],
     ids=lambda b: json.dumps(b)[:40])
 def test_not_one_json_rpc_request(mcp, upstream, tmp_path, body):
-    check_refused(post(mcp, json.dumps(body), hdrs()), upstream, tmp_path, 400, "bad_request", -32600)
+    r = post(mcp, json.dumps(body), hdrs())
+    check_refused(r, upstream, tmp_path, 400, "bad_request", -32600)
+    assert "id" in r.json()  # null if there was no valid one: SDK clients need the field
+
+
+@pytest.mark.parametrize("id", ["abc", 7, 0, ""])
+def test_errors_carry_the_callers_id_once_it_is_known(make_client, upstream, tmp_path, monkeypatch, id):
+    client = make_client(mcp_cfg(tmp_path))
+    assert post(client, "{", hdrs()).json()["id"] is None
+    assert post(client, rpc(id=id), hdrs(mcp_method="x")).json()["id"] == id
+    assert post(client, rpc(id=id), server="down").json()["id"] == id
+
+    async def broken(*args):
+        raise RuntimeError("a bug")
+    monkeypatch.setattr("gateway.mcp._send", broken)
+    r = post(client, rpc(id=id))
+    assert (r.status_code, r.json()["id"], r.json()["error"]["code"]) == (500, id, -31500)
 
 
 def test_media_type_and_size(mcp, upstream, tmp_path):
@@ -499,7 +533,7 @@ def test_unwritable_audit_log_refuses(mcp, upstream, monkeypatch):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(audit.os, "write", full)
     r = post(mcp, rpc(), hdrs(origin="https://evil.example"))
-    assert r.status_code == 503 and r.json()["error"]["code"] == "audit_unavailable"
+    assert r.status_code == 503 and r.json()["error"]["data"]["error"] == "audit_unavailable"
     assert post(mcp, rpc()).status_code == 503 and upstream.requests == []
     monkeypatch.setattr(audit.os, "write", real)
     assert post(mcp, rpc()).status_code == 200

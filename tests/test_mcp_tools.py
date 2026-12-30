@@ -144,6 +144,21 @@ def test_denied_tool_no_rule_names_is_a_hash(mcp, upstream, tmp_path, caplog, na
     assert "unlisted" in logged and name not in logged + json.dumps(events(tmp_path))
 
 
+@pytest.mark.parametrize("rules", [{"allow": ["*"]}, {"allow": ["echo"], "deny": ["*"]}])
+def test_a_bare_star_does_not_name_a_denied_tool(make_client, upstream, tmp_path, rules):
+    """`*` matches whatever the caller makes up. An allowed call is still logged by name."""
+    client = make_client(tools_cfg(tmp_path, a=rules, b={"allow": ["echo"], "deny": ["read_*"]}))
+    hashed = {"tool_ref": "unlisted", "tool_sha256_prefix": hashlib.sha256(EVIL.encode()).hexdigest()[:12],
+              "tool_length": len(EVIL)}
+    check_denied(post(client, call(EVIL), as_b(call(EVIL))), upstream, tmp_path, "default", **hashed)
+    check_denied(post(client, call("read_x"), as_b(call("read_x"))), upstream, tmp_path, "deny:read_*", tool="read_x")
+    r = post(client, call(EVIL))  # as team-a
+    if "deny" in rules:
+        check_denied(r, upstream, tmp_path, "deny:*", **hashed)
+    else:
+        assert "result" in r.json() and [e["tool"] for e in events(tmp_path)[-2:]] == [EVIL, EVIL]
+
+
 @pytest.mark.parametrize("name", ["two words", "x" * 129, "echo/../x"])
 def test_name_that_is_no_tool_name(mcp, upstream, tmp_path, name):
     check_denied(post(mcp, call(name), as_b(call(name))), upstream, tmp_path, "invalid_name", tool_ref="invalid_name")
@@ -179,7 +194,8 @@ def test_decision_that_cannot_be_written_refuses(mcp, upstream, monkeypatch, nam
     from gateway import audit
     monkeypatch.setattr(audit.AuditLog, "record", lambda self, event, fields: not event.startswith("mcp."))
     r = post(mcp, call(name), hdrs(call(name), key=key))
-    assert r.status_code == 503 and r.json()["error"]["code"] == "audit_unavailable" and upstream.requests == []
+    assert r.status_code == 503 and r.json()["id"] == 1 and upstream.requests == []
+    assert r.json()["error"]["code"] == -31503 and r.json()["error"]["data"]["error"] == "audit_unavailable"
 
 
 OK = {"resultType": "complete", "content": []}
@@ -269,7 +285,7 @@ UNUSABLE = {
 def test_unusable_json_list(mcp, upstream, tmp_path, raw):
     upstream.reply = raw
     r = post(mcp, rpc(), as_b(rpc()))
-    assert r.status_code == 502 and r.json()["error"]["code"] == "upstream_error" and EVIL not in r.text
+    assert r.status_code == 502 and r.json()["error"]["data"]["error"] == "upstream_error" and EVIL not in r.text
     failed, completed = events(tmp_path)
     assert (failed["event"], completed["decision"], completed["outcome"]) == ("upstream.failed", "error",
                                                                              "upstream_failed")
@@ -282,7 +298,8 @@ def test_unusable_streamed_list(mcp, upstream, tmp_path, raw):
     r = post(mcp, rpc(), as_b(rpc()))
     assert r.content.startswith(b":\n\n") and EVIL not in r.text
     [message] = messages(r.content)
-    assert (message["id"], message["error"]["code"]) == (1, -32603)
+    assert (message["id"], message["error"]["code"]) == (1, -31502)
+    assert message["error"]["data"] == {"error": "upstream_error", "request_id": r.headers["x-request-id"]}
     [completed] = events(tmp_path)
     assert (completed["decision"], completed["outcome"], completed["error"]) == ("error", "upstream_failed",
                                                                                 "upstream_error")
