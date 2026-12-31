@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .config import InputPolicy
-from .detectors import redact, scan_whole
+from .detectors import redact_parts, scan_parts
 from .errors import GatewayError
 from .injection import score as injection_score
 
@@ -42,8 +42,9 @@ class InputReport:
         return out
 
 
-def _text_slots(body: dict) -> Iterator[tuple[object, object, str | None]]:
-    """(container, key, role) for every text field the model will read; container[key] is a str."""
+def _texts(body: dict) -> Iterator[tuple[list[tuple[object, object]], str | None]]:
+    """([(container, key), ...], role) for every text the model will read; container[key] is a str. The text parts of one
+    message are one text."""
     messages = body.get("messages")
     if isinstance(messages, list):
         for msg in messages:
@@ -51,18 +52,15 @@ def _text_slots(body: dict) -> Iterator[tuple[object, object, str | None]]:
                 continue
             content, role = msg.get("content"), str(msg.get("role", "user"))
             if isinstance(content, str):
-                yield msg, "content", role
+                yield [(msg, "content")], role
             elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
-                        yield part, "text", role
+                if parts := [(part, "text") for part in content if part["type"] == "text"]:
+                    yield parts, role
     prompt = body.get("prompt")
     if isinstance(prompt, str):
-        yield body, "prompt", None
-    elif isinstance(prompt, list):
-        for i, p in enumerate(prompt):
-            if isinstance(p, str):
-                yield prompt, i, None
+        yield [(body, "prompt")], None
+    elif isinstance(prompt, list):  # a batch: each is a prompt of its own
+        yield from (([(prompt, i)], None) for i, p in enumerate(prompt) if isinstance(p, str))
 
 
 def _refuse_unknown_content(body: dict) -> None:
@@ -104,24 +102,25 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
     if all(policy.action(c) == "off" for c in ("secrets", "pii", "injection")):
         return report
     _refuse_unknown_content(body)
-    slots = []
+    hits = []
     score_injection = policy.action("injection") != "off"
-    for container, key, role in _text_slots(body):
-        text = container[key]
+    for slots, role in _texts(body):
+        texts = [container[key] for container, key in slots]
         if score_injection and role in _INJECTION_ROLES:
-            s, rules = injection_score(text)
-            report.injection = max(report.injection, s)
-            report.rules.update(rules)
-        found = [f for f in scan_whole(text) if policy.action(f.category) != "off"]
+            for text in texts:
+                s, rules = injection_score(text)
+                report.injection = max(report.injection, s)
+                report.rules.update(rules)
+        found = [f for f in scan_parts(texts) if policy.action(f.category) != "off"]
         if found:
-            slots.append((container, key, text, found))
+            hits.append((slots, texts, found))
             report.counts.update(f.type for f in found)
             for f in found:
                 report.actions[f.category] = policy.action(f.category)
     injection_hit = score_injection and report.injection >= injection_threshold
     if injection_hit:
         report.actions["injection"] = policy.action("injection")
-    blocked = sorted({f.type for *_, found in slots for f in found if policy.action(f.category) == "block"})
+    blocked = sorted({f.type for *_, found in hits for f in found if policy.action(f.category) == "block"})
     if blocked:
         raise GatewayError(400, "content_blocked",
                            f"Request blocked by content policy: it contains {', '.join(blocked)}. "
@@ -132,8 +131,9 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
                            "Request blocked by content policy: it looks like a prompt-injection attempt.",
                            log_fields=report.log_fields())
     numbering: dict = {}  # one numbering per request: the same value gets the same placeholder everywhere
-    for container, key, text, found in slots:
+    for slots, texts, found in hits:
         to_redact = [f for f in found if policy.action(f.category) == "redact"]
         if to_redact:
-            container[key] = redact(text, to_redact, numbering)
+            for (container, key), text in zip(slots, redact_parts(texts, to_redact, numbering)):
+                container[key] = text
     return report

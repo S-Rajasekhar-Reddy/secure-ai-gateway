@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 from pydantic import ValidationError
@@ -168,6 +169,53 @@ def test_unfinished_key_is_redacted_to_the_end_of_the_text():
     report = inspect_input(body, InputPolicy(secrets="redact", pii="redact", injection="off"))
     assert [m["content"] for m in body["messages"]] == ["my key: [PRIVATE_KEY_1]", "thanks"]
     assert report.counts == {"private_key": 1}
+
+
+# ---------------------------------------------------------------- a message in parts
+
+REDACT = InputPolicy(secrets="redact", pii="redact", injection="off")
+
+
+def redacted(*texts, policy=REDACT):
+    body = {"messages": [{"role": "user", "content": [{"type": "text", "text": t} for t in texts]}]}
+    report = inspect_input(body, policy)
+    return [p["text"] for p in body["messages"][0]["content"]], dict(report.counts)
+
+
+@pytest.mark.parametrize("texts,want,counts", [
+    ((AWS[:5], AWS[5:]), ["[AWS_ACCESS_KEY_1]"] * 2, {"aws_access_key": 1}),
+    (("a", "", AWS[:5], "", AWS[5:], "b"), ["a", "", AWS[:5], "", AWS[5:], "b"], {}),  # glued to words: see the detectors
+    (("k ", AWS[:5], "", AWS[5:9], AWS[9:] + " a@b.io"),
+     ["k ", "[AWS_ACCESS_KEY_1]", "", "[AWS_ACCESS_KEY_1]", "[AWS_ACCESS_KEY_1] [EMAIL_1]"], {"aws_access_key": 1, "email": 1}),
+    # the first half is a key on its own, but the rest belongs to it
+    (("sk-" + "a" * 25, "b" * 20 + " x"), ["[API_KEY_1]", "[API_KEY_1] x"], {"api_key": 1}),
+    # what is whole in one part stays as it was, whatever the part before it ends with
+    (("mail", "a@b.io"), ["mail", "[EMAIL_1]"], {"email": 1}),
+    (("id 5", "4111 1111 1111 1111"), ["id 5", "[CARD_NUMBER_1]"], {"card_number": 1}),
+    (("c@d.io", " and ", "a@b.io, c@d.io"), ["[EMAIL_1]", " and ", "[EMAIL_2], [EMAIL_1]"], {"email": 3}),
+    (("-----BEGIN PRIVATE KEY-----\n", "MIIEow" * 9, "\nmore"), ["[PRIVATE_KEY_1]"] * 3, {"private_key": 1}),
+    (("Is -----BEGIN PRIVATE KEY----- right?", " Yes."), ["Is -----BEGIN PRIVATE KEY----- right?", " Yes."], {}),
+    (("one", "two", "three"), ["one", "two", "three"], {}),
+])
+def test_values_that_cross_a_border(texts, want, counts):
+    assert redacted(*texts) == (want, counts)
+
+
+def test_same_value_gets_the_same_placeholder_split_or_not():
+    body = {"messages": [{"role": "user", "content": [{"type": "text", "text": "a@b."}, {"type": "text", "text": "io"}]},
+                         {"role": "user", "content": "a@b.io"}]}
+    inspect_input(body, REDACT)
+    assert [p["text"] for p in body["messages"][0]["content"]] == ["[EMAIL_1]"] * 2
+    assert body["messages"][1]["content"] == "[EMAIL_1]"
+
+
+@pytest.mark.parametrize("texts", [["a"] * 30_000, ["a@b.i", "o "] * 7_000, ["sk-" + "a" * 25] * 3_500, ["a" * 50_000] * 2,
+                                   ["AKIAIOSFO", "DNN7EXAMPLE "] * 5_000],
+                         ids=["letters", "split-emails", "keys", "long", "split-keys"])
+def test_many_parts_stay_linear(texts):
+    t = time.perf_counter()
+    redacted(*texts)
+    assert time.perf_counter() - t < 0.5
 
 
 # ---------------------------------------------------------------- content that can't be read

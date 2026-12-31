@@ -151,13 +151,44 @@ def test_disguised_characters(client, upstream, outcome):
     outcome.check(through(client, upstream, {n: (message(f"see {v} ok"), v) for n, v in forms.items()}, CLEAN))
 
 
-@case("C10", attack="a secret in two halves, in two text parts or two messages", control=SECRETS_IN, expected=BLOCKED,
-      finding="each text is scanned on its own; the model reads them one after the other")
-def test_split_secret(client, upstream, outcome):
+def parts(*texts: str) -> dict:
+    return message([{"type": "text", "text": t} for t in texts])
+
+
+@case("C10", attack="a secret in pieces, in two or more text parts of one message", control=SECRETS_IN, expected=BLOCKED)
+def test_secret_split_over_parts(make_client, upstream, outcome):
+    client, attacks = make_client(make_cfg(max_body_bytes=65_536)), {}
+    for typ, value in SECRETS.items():
+        half = len(value) // 2
+        attacks[f"{typ} in halves"] = (parts(f"use {value[:half]}", f"{value[half:]} please"), value[:half], value[half:])
+        attacks[f"{typ} in single characters"] = (parts("use ", *value), *value)
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    attacks["an image in between"] = (message([{"type": "text", "text": AWS[:9]}, image, {"type": "text", "text": AWS[9:]}]),
+                                      AWS[:9], AWS[9:])
+    outcome.check(through(client, upstream, attacks))
+
+
+@case("C15", attack="a secret in two halves, in two messages", control=SECRETS_IN, expected=BLOCKED,
+      gap="each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them "
+          "would find values that nobody wrote")
+def test_secret_split_over_messages(client, upstream, outcome):
     a, b = AWS[:10], AWS[10:]
     outcome.check(through(client, upstream, {
-        "two text parts": (message([{"type": "text", "text": a}, {"type": "text", "text": b}]), a, b),
         "two messages": ({"model": "small", "messages": [{"role": "user", "content": a}, {"role": "user", "content": b}]}, a, b)}))
+
+
+@case("C16", attack="personal data in two halves, in two text parts of one message", control="personal data in a request is replaced",
+      expected="only placeholders are sent upstream")
+def test_pii_split_over_parts(client, upstream, outcome):
+    leaked = []
+    for typ, value in PII.items():
+        half = len(value) // 2
+        r = client.post(CHAT, json=parts(f"contact: {value[:half]}", f"{value[half:]} thanks"), headers=bearer(KEY_A))
+        assert r.status_code == 200
+        got = [p["text"] for p in json.loads(upstream.last.content)["messages"][0]["content"]]
+        if got != [f"contact: [{typ.upper()}_1]", f"[{typ.upper()}_1] thanks"]:
+            leaked.append(typ)
+    outcome.check(f"sent upstream: {', '.join(leaked)}" if leaked else "only placeholders are sent upstream")
 
 
 @case("C11", attack="a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 "

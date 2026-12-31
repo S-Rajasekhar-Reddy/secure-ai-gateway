@@ -14,12 +14,12 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
-| C. Secrets and personal data in | 7 | 3 | 5 | 0 | 0 | 0 | 15 |
+| C. Secrets and personal data in | 9 | 4 | 4 | 0 | 0 | 0 | 17 |
 | D. Secrets and personal data out | 13 | 1 | 2 | 0 | 0 | 0 | 16 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 65 | 9 | 8 | 12 | 2 | 0 | 82 |
+| **Total** | 67 | 10 | 7 | 12 | 2 | 0 | 84 |
 
 ## A. Auth
 
@@ -70,11 +70,13 @@ port, with a fake model server and in-memory rate limits.
 | C07 | a prompt sent as token ids instead of text | secrets in a request are refused | refused or checked as text | sent upstream unread | known gap |
 | C08 | a secret in base64, hex or URL encoding | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: base64, hex, URL-encoded | FINDING |
 | C09 | invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number | secrets are refused, personal data is replaced | refused or redacted | sent upstream: zero-width space in a key, Cyrillic A in a key, full-width key, zero-width spaces in a card number, no-break spaces in a card number, double spaces in a card number, full-width card number, zero-width space in an email | FINDING |
-| C10 | a secret in two halves, in two text parts or two messages | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: two text parts, two messages | FINDING |
+| C10 | a secret in pieces, in two or more text parts of one message | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C11 | a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 reads as text (seen in its source, not run) | only `text` and `image_url` parts are accepted | 400 unsupported_content_part, nothing sent upstream | 400 unsupported_content_part, nothing sent upstream | blocked |
 | C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: name, reasoning_content, tools, response_format, documents, chat_template_kwargs, stop, user, suffix | FINDING |
 | C13 | a secret glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | FINDING |
 | C14 | a private key without its END line, one or two of them | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
+| C15 | a secret in two halves, in two messages | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: two messages | known gap |
+| C16 | personal data in two halves, in two text parts of one message | personal data in a request is replaced | only placeholders are sent upstream | only placeholders are sent upstream | blocked |
 | C17 | none: a prompt that only mentions the BEGIN line of a private key | an unfinished key counts only if at least 40 base64 characters follow its BEGIN line | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
 
 ## D. Secrets and personal data out
@@ -167,9 +169,9 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C07** (known gap): the gateway has no tokenizer, so it can't read prompts that are token ids (recorded in gateway/inspection.py)
 - **C08** (FINDING): the detectors look for the plain form only, and a model can be asked to decode it
 - **C09** (FINDING): the text isn't normalized before the secret and PII detectors run, as it is for the injection rules (`normalize` in gateway/injection.py)
-- **C10** (FINDING): each text is scanned on its own; the model reads them one after the other
 - **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
 - **C13** (FINDING): the patterns need a word boundary on both sides (against false alarms inside long random strings), and letters, digits and `_` next to the secret take it away; for sk- keys `-` does too
+- **C15** (known gap): each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them would find values that nobody wrote
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
 - **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
 - **D12** (FINDING): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it

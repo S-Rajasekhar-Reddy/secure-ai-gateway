@@ -11,7 +11,8 @@ import binascii
 import bisect
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import accumulate
 
 SECRETS = "secrets"
 PII = "pii"
@@ -211,15 +212,54 @@ def replace_from(found: list[Finding], typ: str, start: int, end: int) -> list[F
 def redact(text: str, findings: list[Finding], numbering: dict[tuple[str, str], str] | None = None) -> str:
     """Replace findings with `[TYPE_n]`. The same value gets the same placeholder; pass one `numbering`
     dict for a whole request so that holds across messages."""
+    return redact_parts([text], findings, numbering)[0]
+
+
+def redact_parts(texts: list[str], findings: list[Finding], numbering: dict[tuple[str, str], str] | None = None) -> list[str]:
+    """redact() for a text in parts. Findings count from the start of the first part; each part that holds a piece of one
+    gets its placeholder."""
     numbering = {} if numbering is None else numbering
-    out, pos = [], 0
+    whole, borders = "".join(texts), list(accumulate(map(len, texts), initial=0))
+    out: list[list[str]] = [[] for _ in texts]
+    done = borders[:-1]                               # per part: how far it has been copied
     for f in sorted(findings, key=lambda f: f.start):
-        value = text[f.start:f.end]
-        key = (f.type, value)
+        key = (f.type, whole[f.start:f.end])
         if key not in numbering:
             n = sum(1 for t, _ in numbering if t == f.type) + 1
             numbering[key] = f"[{f.type.upper()}_{n}]"
-        out += [text[pos:f.start], numbering[key]]
-        pos = f.end
-    out.append(text[pos:])
-    return "".join(out)
+        i = bisect.bisect_right(borders, f.start) - 1
+        while i < len(texts) and borders[i] < f.end:
+            if texts[i]:
+                out[i] += [whole[done[i]:max(f.start, borders[i])], numbering[key]]
+                done[i] = min(f.end, borders[i + 1])
+            i += 1
+    return ["".join(o) + whole[d:e] for o, d, e in zip(out, done, borders[1:])]
+
+
+def scan_parts(texts: list[str]) -> list[Finding]:
+    """scan_whole() for a text in parts, such as a message's. Each part is read on its own, and then all of them as one
+    text for what crosses a border. Positions count from the start of the first part."""
+    borders = list(accumulate(map(len, texts), initial=0))
+    found = [replace(f, start=f.start + at, end=f.end + at) for t, at in zip(texts, borders) for f in scan_whole(t)]
+    if len(texts) < 2:
+        return found
+    starts = [f.start for f in found]
+    gone, crossing = set(), []
+    for f in scan_whole("".join(texts)):
+        if bisect.bisect_right(borders, f.start) == bisect.bisect_right(borders, f.end - 1):
+            continue                                  # inside one part: found there, or an effect of joining
+        i = bisect.bisect_left(starts, f.start)
+        i -= i > 0 and found[i - 1].end > f.start
+        overlapped = []
+        while i < len(found) and found[i].start < f.end:
+            overlapped.append(i)
+            i += 1
+        if overlapped:
+            if f.category != SECRETS:
+                continue                              # "mail" + "a@b.io" isn't a longer address
+            gone.update(overlapped)                   # half a secret was found: take all of it
+            f = replace(f, start=min(f.start, found[overlapped[0]].start), end=max(f.end, found[overlapped[-1]].end))
+        if crossing and crossing[-1].end > f.start:
+            f = replace(crossing.pop(), end=f.end)
+        crossing.append(f)
+    return sorted([f for i, f in enumerate(found) if i not in gone] + crossing, key=lambda f: f.start)
