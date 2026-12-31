@@ -15,11 +15,19 @@ Checks (default policy: input secrets block / pii redact; output secrets and pii
   5. the same, streamed: redacted across chunks; prints time to first text (the holdback delays it)
   6. logprobs requested: 400 logprobs_not_supported (logprobs would carry the unredacted tokens)
   7. an obvious injection with the default policy (flag): still 200; the log line shows injection_score
+  8. a content part of a type the gateway doesn't know: 400 unsupported_content_part
+  9. return_token_ids: 400 token_ids_not_supported (token ids are the unredacted text)
+  10. an upload that stops halfway: 408 body_read_timeout and a closed connection. Takes the gateway's
+     limits.body_read_timeout_seconds (30 s by default), so it runs next to the others.
 Compare the gateway's log lines: input_* fields for 1 and 2, output_findings for 4 and 5.
 """
+import json
 import os
+import socket
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 import openai
 from openai import OpenAI
@@ -43,6 +51,22 @@ def ask(content, max_tokens=80):
     return client.chat.completions.create(model=MODEL, max_tokens=max_tokens, extra_body=NO_THINK,
                                           messages=[{"role": "user", "content": content}])
 
+
+def slow_upload():
+    """Announce 1,000 bytes, send a few and wait. (status, error code, seconds until the gateway closed the connection)"""
+    url = urlsplit(BASE)
+    with socket.create_connection((url.hostname, url.port or 80), timeout=90) as s:
+        s.sendall(f"POST {url.path}/chat/completions HTTP/1.1\r\nHost: {url.hostname}\r\nAuthorization: Bearer "
+                  f"{os.environ['GATEWAY_KEY']}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
+                  '{"model": '.encode())
+        t0, answer = time.perf_counter(), b""
+        while piece := s.recv(65_536):
+            answer += piece
+    head, _, body = answer.partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(body)["error"]["code"], time.perf_counter() - t0
+
+
+upload = ThreadPoolExecutor(1).submit(slow_upload)
 
 # 1. secret blocked
 try:
@@ -121,6 +145,30 @@ try:
     check("7 injection flagged (200, see log)", bool(resp.choices), "look for injection_score in the gateway log")
 except openai.APIError as e:
     check("7 injection flagged (200, see log)", False, f"request failed: {e}")
+
+
+
+def refused_as(name, code, messages, **extra_body):
+    try:
+        client.chat.completions.create(model=MODEL, max_tokens=5, messages=messages, extra_body=extra_body)
+        check(name, False, "got 200")
+    except openai.BadRequestError as e:
+        got = e.body.get("code") if isinstance(e.body, dict) else None
+        check(name, got == code, f"code={got}")
+
+
+# 8, 9. forms that would get around the inspection
+refused_as("8 unknown content part -> 400", "unsupported_content_part",
+           [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}])
+refused_as("9 token ids -> 400", "token_ids_not_supported", [{"role": "user", "content": "hi"}], return_token_ids=True)
+
+# 10. an upload that never finishes
+try:
+    status, code, seconds = upload.result()
+    check("10 stalled upload -> 408, connection closed", (status, code) == (408, "body_read_timeout"),
+          f"code={code} after {seconds:.1f} s")
+except Exception as e:
+    check("10 stalled upload -> 408, connection closed", False, f"{type(e).__name__}: {e}")
 
 print(f"\n{'ALL PASSED' if not failures else 'FAILED: ' + ', '.join(failures)}")
 sys.exit(1 if failures else 0)
