@@ -833,6 +833,90 @@ As built and measured (31 Dec: `make bench-e2e-k3s`, `bench/results/phase7/e2e/s
   numbers come from laptop runs.
 - MCP tool argument/result scanning: stretch in session 4 (was 3); if it slips it stays a listed known gap.
 
+## Phase 8 design: ship P2 as v1.0
+
+Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
+
+### Done criteria (from the plan, made checkable)
+1. **v1.0.0 is tagged and released on GitHub,** with release notes. Release notes list:
+   - what's in it;
+   - the known gaps;
+   - the measured numbers, each linked to its results file.
+
+   CI is green on the tagged commit, and the image built from the tag passes every k3s check.
+2. **Someone new can run it from the README alone.** The top of the README covers:
+   - what the gateway is and why;
+   - an architecture diagram;
+   - a quickstart (a local run with the fake upstream, no GPU needed);
+   - a k3s deploy;
+   - what it protects against and what it doesn't;
+   - the headline results.
+
+   Phase-by-phase history moves to `docs/history.md`. A clean-clone run of the quickstart, by Claude Code in a fresh
+   container, is the test.
+3. **A short demo video** (3–4 min) shows:
+   - a secret blocked;
+   - personal data redacted in a stream;
+   - an MCP tool refused for one team and allowed for another;
+   - the audit log catching an edit;
+   - one trace in Grafana.
+
+   Sai records it from a script, with the commands ready to paste. It's linked from the README and the release.
+4. **The ship post is published** with Sai's OK. It covers the whole project, not one more phase.
+
+### 1. Hardening before the tag (session 1)
+- **Holdback size (open question from phase 7):** measure 64, 128 and 256 characters with P1's vLLM. Show, for each:
+  - the time to first text;
+  - which red-team stream cases (D02, D11, D14 and the split-value cases) still pass.
+
+  Then pick the default from the data and document the trade-off. The setting stays configurable. No change unless
+  the numbers support one.
+- **Behind a proxy or ingress:**
+  - **Trusted proxies:** today `X-Forwarded-For` is ignored, so behind an ingress every client shares one address,
+    one bad-key count and one keyed hash in the audit log. Add a chart value for trusted proxies (uvicorn's
+    `--forwarded-allow-ips`), off by default, with a test.
+  - **B14:** document an example header timeout for the ingress in front of the gateway.
+- **Base image and dependencies:** refresh the pinned base digest and re-lock (the phase 8 checklist item). CVE-scan
+  both images (trivy or grype, if installable without new project dependencies) and record the result.
+- **Leftovers:** the dead-Collector test's exporter-retry noise (deferred from phase 6). Check whether it's still
+  there, and fix or drop it.
+
+### 2. Ship (session 2)
+- **README rewrite** for a newcomer (criterion 2), and `docs/history.md` for the phase-by-phase results, which are
+  moved, not deleted.
+- **`make quickstart`:** runs the gateway locally against the bench's fake upstream, with a demo key, so the quickstart
+  needs no GPU or cluster. It reuses the fake from `scripts/bench_overhead.py`, with no new dependencies.
+- **`docs/deploy.md`:**
+  - k3s with P1;
+  - what each chart value does;
+  - single replica with the audit log on;
+  - the ingress settings;
+  - how to check an IP against the audit log;
+  - how to verify the audit log.
+- **CHANGELOG.md** (phases 4–8) and release notes for v1.0.0.
+- **Demo script:** `docs/demo.md`, with shot list, commands and expected output.
+- **Tag `v1.0.0`:** Sai tags and pushes it. The project chat writes the release notes, and the GitHub release is created
+  with Sai's OK.
+
+### 3. Not in v1.0 (listed in the README as next steps)
+- Multi-replica gateway with the audit log on (per-replica chains or a shared log).
+- Scanning MCP tool arguments and results (F13/F14), which needs its own policy setting.
+- Streams scanned without invisible characters (D23), images (C06), token-id prompts (C07).
+- A cloud deploy (EKS). The Terraform from P1 can carry it later; v1.0 is validated on k3s.
+
+### 4. Sessions
+1. **Hardening** (about 3 h): holdback measurement + decision, trusted-proxy chart value, base digest + lock refresh,
+   CVE scan, the exporter-retry leftover. Deploy and run every k3s check.
+2. **Ship** (about 3 h): README rewrite, history and deploy docs, CHANGELOG, demo script, clean-clone quickstart test.
+   Sai records the video, tags v1.0.0, and creates the release with his OK.
+3. **Post** (in the project chat): the ship post, after the video is up.
+
+### 5. Decisions (Sai, 31 Dec)
+- Demo video: terminal + Grafana with captions, no voice.
+- Tag v1.0.0 as soon as phase 8 is done; 28 Feb was a deadline, not a launch date.
+- Posts: the phase 7 post on ~5 Jan as planned; the ship post 2-3 weeks later.
+- Phase 7 OSS contributions skipped (phase 6's two were done the same week).
+
 ## Plan
 
 | Phase (starts) | Milestone | Done when |
@@ -841,7 +925,7 @@ As built and measured (31 Dec: `make bench-e2e-k3s`, `bench/results/phase7/e2e/s
 | 5 (21 Dec) | PII redaction and prompt-injection detection | Measured detection and false-positive rates on a labelled test set |
 | 6 (4 Jan) | OpenTelemetry traces + audit log; MCP tool permission policies | One request is a single trace in Tempo, gateway steps plus vLLM's span; a denied MCP `tools/call` is refused and in the audit log with tenant, server, tool and reason; `scripts/verify_audit.py` passes on an untouched log and names the first bad line of an edited, deleted or reordered one |
 | 7 (25 Jan; built 31 Dec) | Red-team suite and latency overhead | (1) CI runs `make test`, `make lock-check` and `make redteam` on every push and PR and is green on `main`; at least 60 pass/fail attack cases, each blocked or a strict-xfail known gap listed in the README. (2) README gives p50/p99 added latency, gateway-only (1, 8, 32 and 64 concurrent) and end to end against P1's vLLM per inspection setting: median of 3 runs with the spread, TTFT separate, every number from a raw result file in the repo |
-| 8 (8 Feb) | Ship: write-up, demo video, post | v1.0 tag, target ~28 Feb |
+| 8 (8 Feb; started 31 Dec) | Ship: write-up, demo video, post | (1) v1.0.0 is tagged and released on GitHub with release notes (what's in it, the known gaps, the measured numbers, each linked to its results file); CI is green on the tagged commit, and the image built from the tag passes every k3s check. (2) Someone new can run it from the README alone; the test is a clean-clone run of the quickstart in a fresh container. (3) A demo video of 3 to 4 minutes, linked from the README and the release. (4) The ship post is published with Sai's OK |
 
 ## Open questions
 
