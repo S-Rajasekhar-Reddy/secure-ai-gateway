@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .config import InputPolicy
-from .detectors import redact_parts, scan_parts
+from .detectors import Numbering, redact_parts, scan_parts
 from .errors import GatewayError
 from .injection import score as injection_score
 
@@ -130,7 +130,7 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
         raise GatewayError(400, "prompt_injection_suspected",
                            "Request blocked by content policy: it looks like a prompt-injection attempt.",
                            log_fields=report.log_fields())
-    numbering: dict = {}  # one numbering per request: the same value gets the same placeholder everywhere
+    numbering = Numbering()  # one numbering per request: the same value gets the same placeholder everywhere
     for slots, texts, found in hits:
         to_redact = [f for f in found if policy.action(f.category) == "redact"]
         if to_redact:

@@ -1,9 +1,10 @@
+import time
 import base64
 import json
 
 import pytest
 
-from gateway.detectors import (PII, SECRETS, Finding, _VERHOEFF_D, _VERHOEFF_P, luhn_ok, redact, scan,
+from gateway.detectors import (Numbering, PII, SECRETS, Finding, _VERHOEFF_D, _VERHOEFF_P, luhn_ok, redact, scan,
                                scan_whole, verhoeff_ok)
 
 
@@ -131,7 +132,7 @@ def test_overlaps_resolved_by_priority_and_sorted():
 
 
 def test_redact_numbers_same_value_consistently_across_calls():
-    numbering = {}
+    numbering = Numbering()
     a = "mail a@b.io and c@d.io, again a@b.io"
     b = "from c@d.io: card 4111111111111111"
     ra = redact(a, scan(a), numbering)
@@ -214,3 +215,10 @@ def test_scan_stays_linear_on_adversarial_input(text):
     t = time.perf_counter()
     scan(text)
     assert time.perf_counter() - t < 0.5
+
+
+def test_many_different_values_are_numbered_in_linear_time():
+    text = " ".join(f"u{i}@b.io" for i in range(40_000))
+    t = time.perf_counter()
+    out = redact(text, scan(text))
+    assert time.perf_counter() - t < 2 and out.startswith("[EMAIL_1] [EMAIL_2] ") and out.endswith(" [EMAIL_40000]")

@@ -18,7 +18,7 @@ import re
 from collections import Counter
 
 from .config import DirectionPolicy
-from .detectors import SECRETS, Finding, open_secret, redact, replace_from, scan, scan_whole
+from .detectors import SECRETS, Finding, Numbering, open_secret, redact, replace_from, scan, scan_whole
 from .json_text import strings
 
 TEXT_FIELDS = ("content", "refusal", "reasoning_content", "reasoning")
@@ -55,7 +55,7 @@ class OutputReport:
         return out
 
 
-def _apply(text: str, findings: list[Finding], policy: DirectionPolicy, numbering: dict) -> tuple[str, bool]:
+def _apply(text: str, findings: list[Finding], policy: DirectionPolicy, numbering: Numbering) -> tuple[str, bool]:
     """(new text, blocked). Findings with action off must already be removed."""
     if any(policy.action(f.category) == "block" for f in findings):
         return "", True
@@ -66,12 +66,12 @@ def _live(findings: list[Finding], policy: DirectionPolicy) -> list[Finding]:
     return [f for f in findings if policy.action(f.category) != "off"]
 
 
-def _inspect_rest(body: dict, texts: list[tuple[dict, str]], policy: DirectionPolicy, numbering: dict, report: OutputReport,
+def _inspect_rest(body: dict, texts: list[tuple[dict, str]], policy: DirectionPolicy, numbering: Numbering, report: OutputReport,
                   clean: set[str]) -> None:
     """Scan every string of an answer or event in place, except `texts`, the text fields that are scanned on their own.
     `clean` holds the short ones already known to have nothing in them: a stream repeats its metadata in every event."""
     elsewhere = {(id(container), key) for container, key in texts}
-    for slot in strings(body, skip=lambda trail: trail.key in _TOOL_CALLS):
+    for slot in strings(body, skip=lambda path, key: key in _TOOL_CALLS):
         text = slot.text
         if text in clean or not slot.is_name and (id(slot.container), slot.key) in elsewhere:
             continue
@@ -114,7 +114,7 @@ def _check_shape(body: dict) -> None:
 def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
     """Scan a chat/completions response body in place. Raises Unreadable if it isn't one."""
     _check_shape(body)
-    report, numbering, texts = OutputReport(), {}, []
+    report, numbering, texts = OutputReport(), Numbering(), []
     for choice in body["choices"]:
         slots = [(choice, "text")]
         if isinstance(choice.get("message"), dict):
@@ -147,7 +147,7 @@ class _TextStream:
     """One choice's text field: holds back the newest `holdback` characters, and a private key or JWT that has begun
     until it ends."""
 
-    def __init__(self, policy: DirectionPolicy, holdback: int, numbering: dict, report: OutputReport) -> None:
+    def __init__(self, policy: DirectionPolicy, holdback: int, numbering: Numbering, report: OutputReport) -> None:
         self.policy, self.holdback, self.numbering, self.report = policy, holdback, numbering, report
         self.pending = ""
         self.blocked = False
@@ -233,7 +233,7 @@ class StreamFilter:
     def __init__(self, policy: DirectionPolicy, holdback: int) -> None:
         self.policy, self.holdback = policy, holdback
         self.report = OutputReport()
-        self._numbering: dict = {}
+        self._numbering = Numbering()
         self._streams: dict[tuple[int, str], _TextStream] = {}
         self._blocked: set[int] = set()
         self._finished: set[int] = set()

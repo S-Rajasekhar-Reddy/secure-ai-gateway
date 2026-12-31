@@ -11,6 +11,7 @@ import binascii
 import bisect
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import accumulate
@@ -229,28 +230,39 @@ def replace_from(found: list[Finding], typ: str, start: int, end: int) -> list[F
     return kept + [Finding(typ, SECRETS, min([start, *(f.start for f in found[len(kept):])]), end)]
 
 
-def redact(text: str, findings: list[Finding], numbering: dict[tuple[str, str], str] | None = None) -> str:
-    """Replace findings with `[TYPE_n]`. The same value gets the same placeholder; pass one `numbering`
-    dict for a whole request so that holds across messages."""
+class Numbering:
+    """The placeholders given out so far: `[TYPE_n]`, the same one for the same value."""
+
+    def __init__(self) -> None:
+        self._given: dict[tuple[str, str], str] = {}
+        self._counts: Counter[str] = Counter()
+
+    def placeholder(self, typ: str, value: str) -> str:
+        if (typ, value) not in self._given:
+            self._counts[typ] += 1
+            self._given[typ, value] = f"[{typ.upper()}_{self._counts[typ]}]"
+        return self._given[typ, value]
+
+
+def redact(text: str, findings: list[Finding], numbering: Numbering | None = None) -> str:
+    """Replace findings with placeholders. Pass one `numbering` for a whole request, so that the same value has the same
+    placeholder in all of it."""
     return redact_parts([text], findings, numbering)[0]
 
 
-def redact_parts(texts: list[str], findings: list[Finding], numbering: dict[tuple[str, str], str] | None = None) -> list[str]:
+def redact_parts(texts: list[str], findings: list[Finding], numbering: Numbering | None = None) -> list[str]:
     """redact() for a text in parts. Findings count from the start of the first part; each part that holds a piece of one
     gets its placeholder."""
-    numbering = {} if numbering is None else numbering
+    numbering = numbering or Numbering()
     whole, borders = "".join(texts), list(accumulate(map(len, texts), initial=0))
     out: list[list[str]] = [[] for _ in texts]
     done = borders[:-1]                               # per part: how far it has been copied
     for f in sorted(findings, key=lambda f: f.start):
-        key = (f.type, whole[f.start:f.end])
-        if key not in numbering:
-            n = sum(1 for t, _ in numbering if t == f.type) + 1
-            numbering[key] = f"[{f.type.upper()}_{n}]"
+        placeholder = numbering.placeholder(f.type, whole[f.start:f.end])
         i = bisect.bisect_right(borders, f.start) - 1
         while i < len(texts) and borders[i] < f.end:
             if texts[i]:
-                out[i] += [whole[done[i]:max(f.start, borders[i])], numbering[key]]
+                out[i] += [whole[done[i]:max(f.start, borders[i])], placeholder]
                 done[i] = min(f.end, borders[i + 1])
             i += 1
     return ["".join(o) + whole[d:e] for o, d, e in zip(out, done, borders[1:])]
