@@ -30,7 +30,7 @@ config:
       demo-tools:                # from `make mcp-demo-deploy`; until then, calls to it get a 502
         url: http://mcp-demo.default.svc.cluster.local:8000/mcp
   tenants:
-    # All three keys are PUBLIC (in this repo): local cluster only.
+    # All keys are PUBLIC (in this repo): local cluster only.
     - name: demo                 # sk-gw-demo-local-only-do-not-use-in-shared-clusters
       key_sha256: [40a1b84c14c637908972bd218b4f738a7fd7cefc97d0b5eec69e535ac2498f39]
       models: [Qwen/Qwen3-8B-FP8]
@@ -53,13 +53,31 @@ config:
           tools:
             allow: [echo, add, count, fail, region_status, "read_*"]
             deny: ["read_secret*", "delete_*"]
+    # For scripts/bench_e2e.py: one tenant per inspection setting. Their limits are checked like any other's, but never reached.
+    - name: bench-off            # sk-gw-bench-off-local-only-do-not-use-in-shared-clusters
+      key_sha256: [803dc359aed90c47353e496f3d89a95890ce3c5c4b35701cd75fd408ab07c1f8]
+      models: [Qwen/Qwen3-8B-FP8]
+      limits: &bench_limits {requests_per_minute: 1000000, tokens_per_minute: 1000000000}
+      inspection:
+        input: {secrets: "off", pii: "off", injection: "off"}
+        output: &bench_output_off {secrets: "off", pii: "off"}
+    - name: bench-input          # sk-gw-bench-input-local-only-do-not-use-in-shared-clusters
+      key_sha256: [35de5d9639ac014e58f5ad415b1da911c0a3a2d614e9e605ad7f1cee85e88095]
+      models: [Qwen/Qwen3-8B-FP8]
+      limits: *bench_limits
+      inspection:
+        output: *bench_output_off
+    - name: bench-all            # sk-gw-bench-all-local-only-do-not-use-in-shared-clusters
+      key_sha256: [2e84358c19507e21374b25535b17570054eaf8a78220b2a10fdc23a29456b1a7]
+      models: [Qwen/Qwen3-8B-FP8]
+      limits: *bench_limits
 
 audit:
   persistence:
     enabled: true
 
 # Only the gateway may call P1's vLLM, plus what P1 itself needs: Prometheus (namespace monitoring)
-# and P1's in-cluster load Jobs (Kubernetes labels Job pods job-name=<job>).
+# and P1's in-cluster load Jobs (Kubernetes labels Job pods job-name=<job>); and the Job of make bench-e2e-k3s.
 upstreamLockdown:
   enabled: true
   podSelector:
@@ -70,3 +88,4 @@ upstreamLockdown:
     - job-name: vllm-bench-serve   # P1: make bench
     - job-name: vllm-bench         # P1: make bench-replicas
     - job-name: vllm-loadgen       # P1: make scale-test
+    - app: gateway-bench-e2e       # here: make bench-e2e-k3s

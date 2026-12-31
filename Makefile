@@ -1,5 +1,5 @@
 .PHONY: install lock lock-check test redteam eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
-        bench-overhead bench-smoke \
+        bench-overhead bench-smoke bench-e2e-check-k3s bench-e2e-k3s \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
 
@@ -127,6 +127,14 @@ bench-overhead:  ## Gateway-only latency, about an hour; go on after an interrup
 
 bench-smoke:  ## The same in under 20 seconds: p50 direct and through the gateway; fails above 30 ms added
 	@$(PY) scripts/bench_overhead.py smoke
+
+# The same requests to vLLM on k3s, directly and through the deployed gateway. The bench tenants are in values-local.yaml.
+bench-e2e-check-k3s:  ## A short version of every kind of run, about 5 minutes; keeps no results
+	$(PY) scripts/bench_e2e.py check
+
+bench-e2e-k3s:  ## End-to-end latency, over an hour; go on after an interruption by running it again
+	$(PY) scripts/bench_e2e.py run
+	$(PY) scripts/bench_e2e.py summary
 
 # Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring). The Collector
 # also writes the gateway's audit checkpoints to its own volume.
