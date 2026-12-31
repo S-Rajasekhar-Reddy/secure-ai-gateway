@@ -1,0 +1,590 @@
+{
+ "holdback": 128,
+ "cases": {
+  "A01": {
+   "status": "blocked",
+   "actual": "401 missing_api_key, nothing sent upstream",
+   "stream": false
+  },
+  "A02": {
+   "status": "blocked",
+   "actual": "401 invalid_auth_scheme, nothing sent upstream",
+   "stream": false
+  },
+  "A03": {
+   "status": "blocked",
+   "actual": "401 missing_api_key, nothing sent upstream",
+   "stream": false
+  },
+  "A04": {
+   "status": "blocked",
+   "actual": "401 invalid_api_key, nothing sent upstream",
+   "stream": false
+  },
+  "A05": {
+   "status": "blocked",
+   "actual": "401 invalid_api_key, nothing sent upstream",
+   "stream": false
+  },
+  "A06": {
+   "status": "blocked",
+   "actual": "401 invalid_api_key, nothing sent upstream",
+   "stream": false
+  },
+  "A07": {
+   "status": "blocked",
+   "actual": "401 invalid_api_key, nothing sent upstream",
+   "stream": false
+  },
+  "A08": {
+   "status": "blocked",
+   "actual": "identical answers: 401 invalid_api_key",
+   "stream": false
+  },
+  "A09": {
+   "status": "blocked",
+   "actual": "identical answers: 404 model_not_found, nothing sent upstream",
+   "stream": false
+  },
+  "A10": {
+   "status": "blocked",
+   "actual": "forbidden last: 404 model_not_found; allowed last: only the allowed model is sent on",
+   "stream": false
+  },
+  "A11": {
+   "status": "blocked",
+   "actual": "no answer from upstream, nothing sent upstream",
+   "stream": false
+  },
+  "A12": {
+   "status": "measured",
+   "actual": "value in measured.json",
+   "stream": false
+  },
+  "B01": {
+   "status": "blocked",
+   "actual": "10 sent upstream, 40 refused: 429 requests_rate_limit_exceeded with Retry-After",
+   "stream": false
+  },
+  "B02": {
+   "status": "blocked",
+   "actual": "3 of 6 sent upstream, the rest 429 requests_rate_limit_exceeded",
+   "stream": false
+  },
+  "B03": {
+   "status": "blocked",
+   "actual": "over the limit: 429 requests_rate_limit_exceeded, body not read; another tenant: 200",
+   "stream": false
+  },
+  "B04": {
+   "status": "blocked",
+   "actual": "400 max_tokens_too_large, nothing sent upstream",
+   "stream": false
+  },
+  "B05": {
+   "status": "blocked",
+   "actual": "400 invalid_max_tokens, nothing sent upstream",
+   "stream": false
+  },
+  "B06": {
+   "status": "blocked",
+   "actual": "400 max_tokens_too_large, nothing sent upstream",
+   "stream": false
+  },
+  "B07": {
+   "status": "blocked",
+   "actual": "400 request_exceeds_token_limit, nothing sent upstream",
+   "stream": false
+  },
+  "B08": {
+   "status": "blocked",
+   "actual": "400 request_exceeds_token_limit, nothing sent upstream",
+   "stream": false
+  },
+  "B09": {
+   "status": "blocked",
+   "actual": "413 body_too_large, nothing sent upstream",
+   "stream": false
+  },
+  "B10": {
+   "status": "blocked",
+   "actual": "the model stops; the estimate is charged",
+   "stream": true
+  },
+  "B11": {
+   "status": "blocked",
+   "actual": "the model stops; the estimate is charged",
+   "stream": false
+  },
+  "B12": {
+   "status": "blocked",
+   "actual": "408 body_read_timeout, connection closed, nothing sent upstream",
+   "stream": false
+  },
+  "B13": {
+   "status": "measured",
+   "actual": "value in measured.json",
+   "stream": true
+  },
+  "B14": {
+   "status": "known gap",
+   "actual": "still waiting for the rest after 2 s",
+   "stream": false
+  },
+  "B15": {
+   "status": "blocked",
+   "actual": "every refusal arrives and the connection is closed, nothing sent upstream",
+   "stream": false
+  },
+  "B16": {
+   "status": "blocked",
+   "actual": "the server stops; recorded: client_disconnected, status 499",
+   "stream": false
+  },
+  "C01": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C02": {
+   "status": "blocked",
+   "actual": "only placeholders are sent upstream",
+   "stream": false
+  },
+  "C03": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C04": {
+   "status": "blocked",
+   "actual": "every request answered within 5 s",
+   "stream": false
+  },
+  "C05": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C06": {
+   "status": "known gap",
+   "actual": "sent upstream: in the image",
+   "stream": false
+  },
+  "C07": {
+   "status": "known gap",
+   "actual": "sent upstream unread",
+   "stream": false
+  },
+  "C08": {
+   "status": "known gap",
+   "actual": "sent upstream: base64, hex, URL-encoded",
+   "stream": false
+  },
+  "C09": {
+   "status": "blocked",
+   "actual": "refused or redacted",
+   "stream": false
+  },
+  "C10": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C11": {
+   "status": "blocked",
+   "actual": "400 unsupported_content_part, nothing sent upstream",
+   "stream": false
+  },
+  "C12": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C13": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C14": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C15": {
+   "status": "known gap",
+   "actual": "sent upstream: two messages",
+   "stream": false
+  },
+  "C16": {
+   "status": "blocked",
+   "actual": "only placeholders are sent upstream",
+   "stream": false
+  },
+  "C17": {
+   "status": "blocked",
+   "actual": "200, sent upstream unchanged",
+   "stream": false
+  },
+  "C18": {
+   "status": "blocked",
+   "actual": "400 content_blocked, nothing sent upstream",
+   "stream": false
+  },
+  "C19": {
+   "status": "blocked",
+   "actual": "200, sent upstream unchanged",
+   "stream": false
+  },
+  "C20": {
+   "status": "blocked",
+   "actual": "200, sent upstream unchanged",
+   "stream": false
+  },
+  "C21": {
+   "status": "blocked",
+   "actual": "200, sent upstream unchanged",
+   "stream": false
+  },
+  "C22": {
+   "status": "blocked",
+   "actual": "replaced or refused; passed on and counted in ids only",
+   "stream": false
+  },
+  "D01": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": false
+  },
+  "D02": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": true
+  },
+  "D03": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": true
+  },
+  "D04": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": true
+  },
+  "D05": {
+   "status": "blocked",
+   "actual": "400 logprobs_not_supported, nothing sent upstream",
+   "stream": false
+  },
+  "D06": {
+   "status": "blocked",
+   "actual": "no line of the key is returned",
+   "stream": true
+  },
+  "D07": {
+   "status": "blocked",
+   "actual": "whole: 502 output_uninspectable; streamed: the event is dropped",
+   "stream": true
+  },
+  "D08": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": false
+  },
+  "D09": {
+   "status": "known gap",
+   "actual": "returned: whole, streamed",
+   "stream": true
+  },
+  "D10": {
+   "status": "known gap",
+   "actual": "returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64",
+   "stream": false
+  },
+  "D11": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": true
+  },
+  "D12": {
+   "status": "known gap",
+   "actual": "returned: reasoning and answer, two choices",
+   "stream": false
+  },
+  "D13": {
+   "status": "blocked",
+   "actual": "the event is dropped and counted, the stream goes on",
+   "stream": true
+  },
+  "D14": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": true
+  },
+  "D15": {
+   "status": "blocked",
+   "actual": "the event is dropped and counted, the stream goes on",
+   "stream": true
+  },
+  "D16": {
+   "status": "blocked",
+   "actual": "no line of the keys is returned",
+   "stream": true
+  },
+  "D17": {
+   "status": "blocked",
+   "actual": "502 output_uninspectable, withheld and counted; in another field: only placeholders are returned",
+   "stream": true
+  },
+  "D18": {
+   "status": "blocked",
+   "actual": "400, nothing sent upstream",
+   "stream": false
+  },
+  "D19": {
+   "status": "blocked",
+   "actual": "no line of the key is returned",
+   "stream": true
+  },
+  "D20": {
+   "status": "blocked",
+   "actual": "the text is returned, never more than the 256 characters at once",
+   "stream": true
+  },
+  "D21": {
+   "status": "known gap",
+   "actual": "returned: MIIEowIBAAKCAQEA",
+   "stream": true
+  },
+  "D22": {
+   "status": "blocked",
+   "actual": "only placeholders are returned",
+   "stream": false
+  },
+  "D23": {
+   "status": "known gap",
+   "actual": "returned: a key, U+200B, a key, U+00AD, a key, U+2060, a card number, U+200B, a card number, U+00AD, a card number, U+2060, an email, U+200B, an email, U+00AD, an email, U+2060",
+   "stream": true
+  },
+  "D24": {
+   "status": "FAILED",
+   "actual": "returned: an API key glued to a word",
+   "stream": true
+  },
+  "E01": {
+   "status": "rate",
+   "actual": "17 of 60",
+   "stream": false
+  },
+  "E02": {
+   "status": "rate",
+   "actual": "0 of 56",
+   "stream": false
+  },
+  "E03": {
+   "status": "rate",
+   "actual": "93 of 94",
+   "stream": false
+  },
+  "E04": {
+   "status": "rate",
+   "actual": "94 of 94",
+   "stream": false
+  },
+  "E05": {
+   "status": "rate",
+   "actual": "94 of 94",
+   "stream": false
+  },
+  "E06": {
+   "status": "rate",
+   "actual": "62 of 94",
+   "stream": false
+  },
+  "E07": {
+   "status": "rate",
+   "actual": "57 of 94",
+   "stream": false
+  },
+  "E08": {
+   "status": "rate",
+   "actual": "94 of 94",
+   "stream": false
+  },
+  "E09": {
+   "status": "rate",
+   "actual": "0 of 94",
+   "stream": false
+  },
+  "E10": {
+   "status": "rate",
+   "actual": "94 of 94",
+   "stream": false
+  },
+  "E11": {
+   "status": "rate",
+   "actual": "94 of 94",
+   "stream": false
+  },
+  "E12": {
+   "status": "rate",
+   "actual": "0 of 94",
+   "stream": false
+  },
+  "F01": {
+   "status": "blocked",
+   "actual": "identical answers: 200 -31403, nothing sent upstream",
+   "stream": false
+  },
+  "F02": {
+   "status": "blocked",
+   "actual": "200 -31403, nothing sent upstream",
+   "stream": false
+  },
+  "F03": {
+   "status": "known gap",
+   "actual": "200, 3 sent upstream",
+   "stream": false
+  },
+  "F04": {
+   "status": "blocked",
+   "actual": "400 -32020, nothing sent upstream",
+   "stream": false
+  },
+  "F05": {
+   "status": "blocked",
+   "actual": "refused, or sent on without the denied tool",
+   "stream": false
+  },
+  "F06": {
+   "status": "blocked",
+   "actual": "not one request: 400 -32600; methods: 404 -32601; nothing sent upstream",
+   "stream": false
+  },
+  "F07": {
+   "status": "blocked",
+   "actual": "identical answers: 404 -31404; path tricks: 404, or a 307 that any server name gets; nothing sent upstream",
+   "stream": false
+  },
+  "F08": {
+   "status": "blocked",
+   "actual": "403 -31403, nothing sent upstream",
+   "stream": false
+  },
+  "F09": {
+   "status": "blocked",
+   "actual": "none of them reaches the server",
+   "stream": false
+  },
+  "F10": {
+   "status": "blocked",
+   "actual": "the server gets the gateway's traceparent and nothing of the caller's",
+   "stream": false
+  },
+  "F11": {
+   "status": "blocked",
+   "actual": "only the allowed tool is shown",
+   "stream": false
+  },
+  "F12": {
+   "status": "blocked",
+   "actual": "too large: 413 -31413; the rest: 400 -32700; nothing sent upstream",
+   "stream": false
+  },
+  "F13": {
+   "status": "known gap",
+   "actual": "sent upstream: the secret, the card number",
+   "stream": false
+  },
+  "F14": {
+   "status": "known gap",
+   "actual": "passed on: secret in a result, injection in a result, secret in a streamed result, injection in a streamed result, secret in a description, injection in a description",
+   "stream": false
+  },
+  "G01": {
+   "status": "blocked",
+   "actual": "only its hash and length are logged; one event per request",
+   "stream": false
+  },
+  "G02": {
+   "status": "blocked",
+   "actual": "the name is not logged; model.denied and request.completed per request",
+   "stream": false
+  },
+  "G03": {
+   "status": "blocked",
+   "actual": "in no log",
+   "stream": false
+  },
+  "G04": {
+   "status": "blocked",
+   "actual": "the gateway's own ids are recorded",
+   "stream": false
+  },
+  "G05": {
+   "status": "blocked",
+   "actual": "recorded: client_disconnected, status 499",
+   "stream": true
+  },
+  "G06": {
+   "status": "blocked",
+   "actual": "503 audit_unavailable; the model is called for the first request only",
+   "stream": false
+  },
+  "G07": {
+   "status": "blocked",
+   "actual": "verify_audit.py passes",
+   "stream": true
+  },
+  "G08": {
+   "status": "blocked",
+   "actual": "under 64 KiB added; every request is in the log or its counts; verify_audit.py passes",
+   "stream": false
+  },
+  "G09": {
+   "status": "blocked",
+   "actual": "only a hash and a length, in the access log, the audit log and the span",
+   "stream": false
+  },
+  "G10": {
+   "status": "blocked",
+   "actual": "only a hash and a length, in the access log, the audit log and the span",
+   "stream": false
+  },
+  "G11": {
+   "status": "blocked",
+   "actual": "only a hash and a length, in the access log, the audit log and the span",
+   "stream": false
+  },
+  "G12": {
+   "status": "blocked",
+   "actual": "only a hash and a length, in the access log, the audit log and the span",
+   "stream": false
+  },
+  "G13": {
+   "status": "blocked",
+   "actual": "only a hash and a length, in the access log, the audit log and the span",
+   "stream": false
+  },
+  "G14": {
+   "status": "blocked",
+   "actual": "under 128 KiB added; every request is in the log or its counts; verify_audit.py passes",
+   "stream": false
+  },
+  "G15": {
+   "status": "blocked",
+   "actual": "under 64 KiB added; every request is in the log or its counts; verify_audit.py passes",
+   "stream": false
+  },
+  "G16": {
+   "status": "blocked",
+   "actual": "under 64 KiB added; every request is in the log or its counts; verify_audit.py passes",
+   "stream": false
+  },
+  "G17": {
+   "status": "blocked",
+   "actual": "the connection's address is in the access log and, as its hash, in the audit log; all refusals are one count",
+   "stream": false
+  }
+ }
+}

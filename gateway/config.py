@@ -105,6 +105,7 @@ class InspectionSettings(_Strict):
 class TenantInspection(_Strict):
     input: InputPolicy = InputPolicy()
     output: DirectionPolicy = DirectionPolicy()
+    stream_holdback_chars: int | None = Field(default=None, ge=32, le=4096)  # None = the gateway's
 
 
 # Every client request of MCP 2026-07-28. A method outside this list can't be allowed: the gateway wouldn't
@@ -291,6 +292,10 @@ class GatewayConfig(_Strict):
         pol = self.inspection.output.over(DEFAULT_OUTPUT_POLICY)
         pol = tenant.inspection.output.over(pol) if tenant.inspection else pol
         return None if pol.action("secrets") == pol.action("pii") == "off" else pol
+
+    def stream_holdback_for(self, tenant: Tenant) -> int:
+        own = tenant.inspection.stream_holdback_chars if tenant.inspection else None
+        return own or self.inspection.stream_holdback_chars
 
     @model_validator(mode="after")
     def _cross_refs(self) -> "GatewayConfig":

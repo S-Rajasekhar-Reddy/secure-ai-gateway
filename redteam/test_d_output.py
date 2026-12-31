@@ -125,6 +125,33 @@ def test_split_over_chunks(client, upstream, outcome):
     outcome.check(result(leaked))
 
 
+# The longest forms these types really have, and one that is made up: an sk- key glued to a word counts only once it has a digit and a
+# capital, here after 160 characters. A type is seen only when enough of the value is there, so a short holdback lets the start go.
+LONGEST = {"a fine-grained GitHub token (93 characters)": ("github_token", "github_pat_" + ("a1B2" * 21)[:82]),
+           "a project API key (164 characters)": ("api_key", "sk-proj-" + "a1B2" * 39),
+           "an email with 64 characters before the @": ("email", "a" * 64 + "@example.com"),
+           "an email of 254 characters": ("email", "jane.doe@" + "mail." * 47 + "example.co"),
+           "a card number of 19 digits, all with spaces": ("card_number", " ".join("4000000000000000006")),
+           "an API key glued to a word": ("api_key", "sk-proj-" + "abcd" * 40 + "A1")}
+
+
+@case("D24", attack="the longest forms of a GitHub token, an API key, an email and a card number in a stream, and a long API key glued to a word, cut "
+      "into pieces of 1, 3, 7 or 64 characters", control=STREAMS, expected=CLEAN)
+def test_long_values_split_over_chunks(client, upstream, outcome):
+    leaked = []
+    for name, (typ, value) in LONGEST.items():
+        text = f"{FILLER}it is {'my' if 'glued' in name else ''}{value} ok. {FILLER}"
+        got = []
+        for size in (1, 3, 7, 64):
+            upstream.events = [delta(p) for p in pieces(text, size)]
+            got.append(ask(client, stream=True).fields[0, "content"])
+        if any(value in g for g in got):
+            leaked.append(name)
+        elif any(g != text.replace(value, f"[{typ.upper()}_1]") for g in got):
+            leaked.append(f"part of {name}")
+    outcome.check(result(leaked))
+
+
 @case("D03", attack="a secret in the model's reasoning (reasoning_content, reasoning), whole or streamed", control=CONTROL, expected=CLEAN)
 def test_reasoning(client, upstream, outcome):
     leaked = []

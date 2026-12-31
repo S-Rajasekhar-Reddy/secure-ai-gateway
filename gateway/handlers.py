@@ -636,7 +636,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     if out_policy is not None and not stream:
         return await _inspected_response(gw, request, upstream, tenant, reserved, out_policy, rid, fields,
                                          headers, t0, trace, up_span)
-    out_filter = (StreamFilter(out_policy, gw.cfg.inspection.stream_holdback_chars)
+    out_filter = (StreamFilter(out_policy, gw.cfg.stream_holdback_for(tenant))
                   if out_policy is not None and stream else None)
     tap = _UsageTap(stream=stream and status == 200, strip_usage_chunk=strip_usage, output_filter=out_filter)
 

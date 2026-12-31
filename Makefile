@@ -1,5 +1,5 @@
-.PHONY: install lock lock-check test redteam eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
-        bench-overhead bench-smoke bench-e2e-check-k3s bench-e2e-k3s \
+.PHONY: install lock lock-check test redteam redteam-holdback eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
+        bench-overhead bench-smoke bench-e2e-check-k3s bench-e2e-k3s bench-holdback-k3s \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
 
@@ -45,6 +45,12 @@ test:
 
 redteam:  ## Attack the gateway's controls; rewrites redteam/results/scorecard.md (and the untracked measured.json)
 	$(PY) -m pytest redteam -q --scorecard
+
+HOLDBACK := bench/results/phase8/holdback
+redteam-holdback:  ## The same attacks with a stream holdback of 64, 128 and 256 characters, side by side; cases may fail, that is the result
+	rm -f $(HOLDBACK)/redteam-*.json
+	@for n in 64 128 256; do $(PY) -m pytest redteam -q -p no:cacheprovider --holdback $$n --outcomes $(HOLDBACK)/redteam-$$n.json | tail -1 & done; wait
+	@ls $(HOLDBACK)/redteam-64.json $(HOLDBACK)/redteam-128.json $(HOLDBACK)/redteam-256.json
 
 run:
 	GATEWAY_CONFIG=$${GATEWAY_CONFIG:-config/gateway.yaml} $(PY) -m uvicorn gateway.app:app --host 127.0.0.1 --port $${PORT:-8080} --no-proxy-headers
@@ -142,6 +148,10 @@ bench-e2e-check-k3s:  ## Every setting for a few seconds, about 90 seconds; keep
 bench-e2e-k3s:  ## End-to-end latency, over an hour; go on after an interruption by running it again
 	$(PY) scripts/bench_e2e.py run
 	$(PY) scripts/bench_e2e.py summary
+
+bench-holdback-k3s:  ## Streams with a holdback of 64, 128 and 256 characters, about 30 minutes; its summary includes make redteam-holdback
+	$(PY) scripts/bench_e2e.py run --set holdback
+	$(PY) scripts/bench_e2e.py summary --set holdback
 
 # Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring). The Collector
 # also writes the gateway's audit checkpoints to its own volume.

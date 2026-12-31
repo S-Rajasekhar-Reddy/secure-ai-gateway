@@ -5,11 +5,11 @@ import time
 import pytest
 
 from gateway import output_filter
-from gateway.config import DirectionPolicy
+from gateway.config import DirectionPolicy, GatewayConfig
 from gateway.handlers import _UsageTap
 from gateway.output_filter import StreamFilter, Unreadable, inspect_response
 
-from .conftest import KEY_A, USAGE, make_cfg
+from .conftest import KEY_A, KEY_B, USAGE, make_cfg
 from .timing import assert_linear
 
 CHAT = "/v1/chat/completions"
@@ -519,3 +519,23 @@ def test_key_longer_than_hold_limit_never_leaks(monkeypatch):
     events, _, raw = run(chunks(reply, 4), holdback=64)
     assert b"AAAA" not in raw
     assert text_of(events) == "k: [PRIVATE_KEY_1] then [EMAIL_1]"
+
+
+def test_a_tenant_can_have_its_own_holdback(make_client, upstream):
+    """Nothing but its own streams changes, and out of range is refused."""
+    raw = make_cfg().model_dump()
+    raw["tenants"][0]["inspection"] = {"stream_holdback_chars": 64}
+    c = make_client(GatewayConfig.model_validate(raw))
+    upstream.reply, upstream.chunk = "word " * 200, 5
+    held = {}
+    for key in (KEY_A, KEY_B):
+        r = c.post(CHAT, json={"model": "small", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                   headers={"authorization": f"Bearer {key}"})
+        texts = [json.loads(x[6:])["choices"][0]["delta"].get("content", "") for x in r.text.split("\n") if x.startswith("data: {")]
+        assert "".join(texts) == upstream.reply
+        held[key] = len(texts[-1])  # what was still held back when the stream ended comes in one piece
+    assert held == {KEY_A: 64, KEY_B: 256}
+    for size in (31, 4097):
+        raw["tenants"][0]["inspection"] = {"stream_holdback_chars": size}
+        with pytest.raises(ValueError):
+            GatewayConfig.model_validate(raw)

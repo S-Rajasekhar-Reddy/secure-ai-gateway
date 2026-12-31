@@ -71,6 +71,17 @@ config:
       key_sha256: [2e84358c19507e21374b25535b17570054eaf8a78220b2a10fdc23a29456b1a7]
       models: [Qwen/Qwen3-8B-FP8]
       limits: *bench_limits
+    # The same with a shorter holdback, for make bench-holdback-k3s.
+    - name: bench-hold-64        # sk-gw-bench-hold-64-local-only-do-not-use-in-shared-clusters
+      key_sha256: [af220239da6a9b4b3bcf92b6f21015fad27fbb4f753a914e5d3ef3e1c1dbe4eb]
+      models: [Qwen/Qwen3-8B-FP8]
+      limits: *bench_limits
+      inspection: {stream_holdback_chars: 64}
+    - name: bench-hold-128       # sk-gw-bench-hold-128-local-only-do-not-use-in-shared-clusters
+      key_sha256: [41943f51436b3d3e30690255b0d60705c06c0c52c05ca9d345df4cd42a219ebf]
+      models: [Qwen/Qwen3-8B-FP8]
+      limits: *bench_limits
+      inspection: {stream_holdback_chars: 128}
 
 audit:
   persistence:

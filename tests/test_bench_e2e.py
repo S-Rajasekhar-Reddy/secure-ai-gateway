@@ -34,6 +34,13 @@ def test_the_plan():
     assert len(json.dumps(bench.job("x:y", work))) < 100_000  # a process argument or variable may have 128 KiB
 
 
+def test_the_plan_for_the_holdback():
+    runs = base.matrix(bench.HOLDBACK, 3)
+    assert len(runs) == len(set(runs)) == 24 and 25 < bench.duration(runs) / 60 < 32 and {(k, c) for _, k, c, _ in runs} == {("stream", 1), ("stream", 8)}
+    assert [next(s for r, _, c, s in runs if (r, c) == (n, 8)) for n in (1, 2, 3)] == ["direct", "hold-64", "hold-128"]
+    assert [p["setting"] for p in bench.plan(runs)["probes"]] == ["direct", "hold-64", "hold-128", "hold-256"]
+
+
 def test_the_chart_has_the_tenants_and_lets_the_job_through():
     cfg = GatewayConfig.model_validate({**DEFAULTS["config"], **LOCAL["config"]})
     tenants = {t.name: t for t in cfg.tenants}
@@ -46,7 +53,9 @@ def test_the_chart_has_the_tenants_and_lets_the_job_through():
             looks = [any(policy.action(c) != "off" for c in ("secrets", "pii", "injection")), cfg.output_policy_for(t) is not None]
             got[setting] = looks
             assert probes == [400 if x else 200 for x in looks]
-    assert got == {"off": [False, False], "input": [True, False], "input-output": [True, True]}
+    assert got == {"off": [False, False], "input": [True, False], **dict.fromkeys(("input-output", "hold-64", "hold-128", "hold-256"), [True, True])}
+    assert {s: cfg.stream_holdback_for(tenants[bench.SETTINGS[s][1]]) for s in got if s.startswith("hold")} == {"hold-64": 64, "hold-128": 128, "hold-256": 256}
+    assert cfg.stream_holdback_for(tenants["demo"]) == 256
     as_deployed, demo = tenants["bench-all"], tenants["demo"]
     assert (cfg.input_policy_for(as_deployed), cfg.output_policy_for(as_deployed)) == (cfg.input_policy_for(demo), cfg.output_policy_for(demo))
     assert bench.LABELS in LOCAL["upstreamLockdown"]["allowPodSelectors"]
@@ -113,3 +122,13 @@ def test_the_summary_pairs_repeats(tmp_path):
     # 5, -2 and 9 ms: compared with the direct run of the same repeat, not with the median of all direct runs.
     assert "| 8 | Input + output, as deployed | 2009 | 2069 | 5.0 (-2.0 to 9.0) | 15.0 (8.0 to 19.0) | 500 (500 to 500) | 10% | 0 | 3 |" in text
     assert "clock 2001 to 2003 MHz" in text and "9 requests of the bench tenants, 2 without status 200" in text
+
+
+def test_the_attacks_in_the_holdback_summary(tmp_path):
+    assert bench.attacks(tmp_path) == []
+    for size, status, actual in ((128, "blocked", "fine"), (64, "FAILED", "returned: a token")):
+        cases = {"D01": {"status": "blocked", "actual": "x", "stream": False}, "D24": {"status": status, "actual": actual, "stream": True}}
+        (tmp_path / f"redteam-{size}.json").write_text(json.dumps({"holdback": size, "cases": cases}))
+    text = "\n".join(bench.attacks(tmp_path))
+    assert "| Case | 64 | 128 |" in text and "| D24 | not blocked: returned: a token | blocked |" in text and "D01" not in text
+    assert "The other 1 cases inspect no stream; they came out the same" in text

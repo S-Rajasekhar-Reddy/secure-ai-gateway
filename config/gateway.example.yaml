@@ -95,6 +95,7 @@ tenants:
     # inspection:              # optional; overrides the gateway's policy category by category
     #   input: {pii: flag}
     #   output: {secrets: block}
+    #   stream_holdback_chars: 128   # this tenant's streams only (32 to 4096)
     # mcp:                     # MCP servers this tenant may use; not listed = no access
     #   demo-tools:
     #     methods: [server/discover, tools/list, tools/call]   # this is the default

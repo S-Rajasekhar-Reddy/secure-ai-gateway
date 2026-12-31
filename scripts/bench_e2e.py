@@ -5,6 +5,7 @@
     python scripts/bench_e2e.py check      # every setting for a few seconds with 32 clients, about 90 seconds; results go to a temporary folder
     python scripts/bench_e2e.py run        # all of them, over an hour; leave the machine alone meanwhile
     python scripts/bench_e2e.py summary    # tables from the raw files
+    python scripts/bench_e2e.py run --set holdback    # streams with a holdback of 64, 128 and 256 characters, about 30 minutes
 
 The load comes from a Job in the cluster (scripts/bench_e2e_load.py, in the gateway's own image), so no port-forward is measured.
 Its label is in upstreamLockdown.allowPodSelectors, and the settings are tenants of their own; both are in values-local.yaml. Tracing,
@@ -29,7 +30,6 @@ from pathlib import Path
 import bench_overhead as base
 
 ROOT = base.ROOT
-RESULTS = ROOT / "bench" / "results" / "phase7" / "e2e"
 NAMESPACE, RELEASE = "default", "secure-ai-gateway"
 MODEL = "Qwen/Qwen3-8B-FP8"
 VLLM, GATEWAY = "http://vllm:8000", f"http://{RELEASE}:8080"
@@ -40,10 +40,18 @@ WARMUP_S, GAP_S, FIRST_WARMUP_S = 8, 2.5, 60
 SETTINGS = {"direct": ("Direct, no gateway", None, [200, 200]),
             "off": ("Inspection off", "bench-off", [200, 200]),
             "input": ("Input only", "bench-input", [400, 200]),
-            "input-output": ("Input + output, as deployed", "bench-all", [400, 400])}
+            "input-output": ("Input + output, as deployed", "bench-all", [400, 400]),
+            "hold-64": ("Holdback 64", "bench-hold-64", [400, 400]),
+            "hold-128": ("Holdback 128", "bench-hold-128", [400, 400]),
+            "hold-256": ("Holdback 256 (default)", "bench-all", [400, 400])}
 LEVELS = (1, 8, 32)
 # Streams with input only aren't run: without output inspection a stream is passed on in the same way as with inspection off.
-CELLS = {**{("whole", s): LEVELS for s in SETTINGS}, **{("stream", s): LEVELS for s in ("direct", "off", "input-output")}}
+CELLS = {**{("whole", s): LEVELS for s in ("direct", "off", "input", "input-output")},
+         **{("stream", s): LEVELS for s in ("direct", "off", "input-output")}}
+HOLDBACK = {("stream", s): (1, 8) for s in ("direct", "hold-64", "hold-128", "hold-256")}
+# set: (what is run, where the results go, the title of the summary)
+SETS = {"main": (CELLS, ROOT / "bench/results/phase7/e2e", "End-to-end latency with vLLM"),
+        "holdback": (HOLDBACK, ROOT / "bench/results/phase8/holdback", "The stream holdback: 64, 128 and 256 characters")}
 
 
 def key(tenant: str) -> str:
@@ -75,7 +83,8 @@ def plan(runs, short: bool = False) -> dict:
         return {"name": name, "kind": kind, "clients": clients, "warmup_s": warmup, "window_s": seconds, **target(setting)}
     probes = [body(base.SECRET, max_tokens=1), body(logprobs=True, max_tokens=1)]
     return {"body": body(), "health": [f"{VLLM}/health", f"{GATEWAY}/healthz"],
-            "probes": [{"setting": s, **target(s), "bodies": probes, "want": want} for s, (_, _, want) in SETTINGS.items()],
+            "probes": [{"setting": s, **target(s), "bodies": probes, "want": want} for s, (_, _, want) in SETTINGS.items()
+                       if s in {r[3] for r in runs}],
             "runs": [one("", "direct", "whole", 8, 0, 5 if short else FIRST_WARMUP_S)]
             + [one(base.name(*r), r[3], r[1], r[2], 3 if short else WARMUP_S, 5 if short else window(r[2])) for r in runs]}
 
@@ -198,8 +207,8 @@ def access_log(since: str) -> dict:
 
 # ---------------------------------------------------------------- commands
 
-def run(folder: Path, repeats: int, short: bool = False) -> int:
-    todo = [r for r in base.matrix(CELLS, repeats) if (r[2] == max(LEVELS) or not short) and not (folder / base.name(*r)).exists()]
+def run(folder: Path, repeats: int, short: bool = False, cells: dict = CELLS) -> int:
+    todo = [r for r in base.matrix(cells, repeats) if (r[2] == max(LEVELS) or not short) and not (folder / base.name(*r)).exists()]
     if not short and base._out("git", "-C", str(ROOT), "status", "--porcelain", "--", "scripts", "charts"):
         sys.exit("the scripts or the chart have uncommitted changes: the results must name a commit")
     running, watch = deployed(), Watch(1 if short else 4)
@@ -236,7 +245,25 @@ def run(folder: Path, repeats: int, short: bool = False) -> int:
     return 0 if over and done == len(todo) else 1
 
 
-def summary(folder: Path) -> int:
+def attacks(folder: Path) -> list[str]:
+    """The red-team cases with an inspected stream, per holdback (make redteam-holdback)."""
+    got = sorted((json.loads(f.read_text()) for f in folder.glob("redteam-*.json")), key=lambda x: x["holdback"])
+    if not got:
+        return []
+    cases = [x["cases"] for x in got]
+    streams = [i for i in cases[-1] if any(c[i]["stream"] for c in cases)]
+    others = [i for i in cases[-1] if i not in streams]
+    differ = [i for i in others if len({(c[i]["status"], c[i]["actual"]) for c in cases}) > 1]
+    rows = ["| " + " | ".join([i, *("not blocked: " + c[i]["actual"] if c[i]["status"] == "FAILED" else c[i]["status"] for c in cases)]) + " |" for i in streams]
+    return ["## Red-team cases with an inspected stream", "", "From `make redteam-holdback`: the whole suite with each holdback. *Known gap*: isn't blocked with any "
+            "holdback, for a reason in the scorecard.", "", "| Case | " + " | ".join(f"{x['holdback']}" for x in got) + " |", "|" + "---|" * (len(got) + 1), *rows, "",
+            f"The other {len(others)} cases inspect no stream; " + (f"these came out differently: {', '.join(differ)}." if differ else "they came out the same with "
+            "every holdback."), ""]
+
+
+def summary(folder: Path, which: str = "main") -> int:
+    cells, _, heading = SETS[which]
+    levels = sorted({c for x in cells.values() for c in x})
     runs: dict[tuple, dict[int, dict]] = {}
     for f in sorted(folder.glob("r*-*.json")):
         x = json.loads(f.read_text())
@@ -246,9 +273,9 @@ def summary(folder: Path) -> int:
     sessions = [json.loads(f.read_text()) for f in sorted(folder.glob("session-*.json"))]
     m, d = sessions[-1]["machine"], sessions[-1]["deployed"]
     every = [x for r in runs.values() for x in r.values()]
-    repeats = sorted({len(runs.get((k, c, s), {})) for (k, s), levels in CELLS.items() for c in levels})
-    lines = ["# End-to-end latency with vLLM", "",
-             f"Written by `scripts/bench_e2e.py summary` from the {len(every)} raw files in this folder; don't edit it.", "",
+    repeats = sorted({len(runs.get((k, c, s), {})) for (k, s), clients in cells.items() for c in clients})
+    lines = [f"# {heading}", "",
+             f"Written by `scripts/bench_e2e.py summary{'' if which == 'main' else ' --set ' + which}` from the {len(every)} raw files in this folder; don't edit it.", "",
              f"Gateway {', '.join(sorted({x['gateway_image'] for x in every}))} (Helm revision {d['helm_revision']}), scripts of commit "
              f"{', '.join(sorted({x['commit'][:7] for x in every}))}. {d['vllm_image']} with `{' '.join(d['vllm_args'])}`. {m['cpu']}, "
              f"{m['logical_cpus']} logical CPUs, one laptop with everything on it: vLLM, the gateway (1 worker), its Redis, the Collector and the load.", "",
@@ -263,7 +290,7 @@ def summary(folder: Path) -> int:
     for kind, metric, title in (("whole", "total_ms", "Whole answers"), ("stream", "first_text_ms", "Streams: time to the first text"),
                                 ("stream", "total_ms", "Streams: total time")):
         rows = []
-        for clients in LEVELS:
+        for clients in levels:
             for setting in SETTINGS:
                 got, direct = runs.get((kind, clients, setting), {}), runs.get((kind, clients, "direct"), {})
                 if not got:
@@ -281,8 +308,11 @@ def summary(folder: Path) -> int:
                                                "-" if setting == "direct" or None in cpu else f"{statistics.median(cpu):.0%}",
                                                str(sum(sum(x["errors"].values()) + x["errors_outside_window"] for x in got.values())),
                                                str(round(statistics.median(x["requests"] for x in got.values())))]) + " |")
+        if not rows:
+            continue
         lines += [f"## {title}", "", "| Clients | Setting | p50 | p99 | added p50 | added p99 | output tokens/s | gateway CPU | errors | requests per run |",
                   "|" + "---|" * 10, *rows, ""]
+    lines += attacks(folder)
     clocks = [x["gpu"] for x in every if x.get("gpu")]
     lines += ["## The machine during the runs", ""]
     if clocks:
@@ -313,16 +343,19 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=("plan", "check", "run", "summary"))
     ap.add_argument("--repeats", type=int, default=3)
-    ap.add_argument("--out", type=Path, default=RESULTS)
+    ap.add_argument("--set", choices=SETS, default="main", dest="which")
+    ap.add_argument("--out", type=Path)
     args = ap.parse_args()
+    cells, results, _ = SETS[args.which]
+    folder = args.out or results
     if args.command == "plan":
-        runs = base.matrix(CELLS, args.repeats)
+        runs = base.matrix(cells, args.repeats)
         print("\n".join(base.name(*r) for r in runs), f"\n{len(runs)} runs, about {duration(runs) / 60:.0f} minutes")
         return 0
     if args.command == "check":
         with tempfile.TemporaryDirectory(prefix="sag-e2e-") as d:
             return run(Path(d), 1, short=True) or summary(Path(d))
-    return run(args.out, args.repeats) if args.command == "run" else summary(args.out)
+    return run(folder, args.repeats, cells=cells) if args.command == "run" else summary(folder, args.which)
 
 
 if __name__ == "__main__":

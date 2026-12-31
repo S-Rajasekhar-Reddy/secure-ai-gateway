@@ -226,7 +226,7 @@ injection, with numbers for how well each detector works.
   closed: 502 `output_uninspectable`, with the reason in `detail` (`too_large`, `not_json`, `unexpected_shape`) and
   `output_answers_withheld: 1` in the audit record. The usage in the body is charged if it can be read, else the estimate.
 - Output, streamed: per choice and per text field, text is released only once it is `stream_holdback_chars`
-  (default 256) characters behind the newest text, and never in the middle of a finding, so a value split
+  (default 256; a tenant can have its own since phase 8) characters behind the newest text, and never in the middle of a finding, so a value split
   across chunks is still caught. A private key is held until its `END` line (up to
   64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). It is recognised by its `BEGIN`
   line and 40 characters of base64 anywhere after it, before an `END` line; line breaks may come in between. A JWT is held the

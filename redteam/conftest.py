@@ -1,11 +1,12 @@
 """Runs the red-team cases against the deployed app (FastAPI) and writes the scorecard. `make redteam` runs all of it;
-`pytest redteam -k G07` runs one case and leaves the scorecard alone."""
+`pytest redteam -k G07` runs one case and leaves the scorecard alone. `make redteam-holdback` runs all of it with other stream holdbacks."""
 import json
 import platform
 from pathlib import Path
 
 import pytest
 
+from gateway.config import GatewayConfig
 from tests.conftest import make_client, serve, upstream  # noqa: F401  (fixtures; make_client uses `framework` below)
 
 from .harness import STATUSES, Outcome, scorecard
@@ -13,6 +14,8 @@ from .harness import STATUSES, Outcome, scorecard
 HERE = Path(__file__).parent
 RESULTS = HERE / "results"
 _OUTCOMES = pytest.StashKey[dict[str, Outcome]]()
+_running: list[str] = [""]  # the id of the case that runs now
+_held_back: set[str] = set()   # with --holdback: the cases in which a stream was inspected
 
 
 @pytest.fixture
@@ -37,10 +40,20 @@ def _outcome(item) -> Outcome | None:
 
 def pytest_addoption(parser):
     parser.addoption("--scorecard", action="store_true", help="write redteam/results/ (needs a run of all cases)")
+    parser.addoption("--holdback", type=int, help="stream holdback in characters, instead of the default; not for the scorecard")
+    parser.addoption("--outcomes", type=Path, help="with --holdback: write the outcome of every case to this JSON file")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "redteam_case(outcome): the declaration of a case (redteam/harness.py)")
+    if size := config.getoption("--holdback"):
+        if config.getoption("--scorecard"):
+            raise pytest.UsageError("--scorecard is for the default holdback")
+
+        def holdback(self, tenant) -> int:
+            _held_back.add(_running[0])
+            return size
+        GatewayConfig.stream_holdback_for = holdback
 
 
 def pytest_itemcollected(item):
@@ -70,6 +83,7 @@ def pytest_deselected(items):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_pyfunc_call(pyfuncitem):
+    _running[0] = o.id if (o := _outcome(pyfuncitem)) else ""
     result = yield
     if (o := _outcome(pyfuncitem)) and not o.actual:
         raise RuntimeError(f"{o.id} ended without outcome.check() or outcome.measure()")
@@ -98,6 +112,11 @@ def pytest_terminal_summary(terminalreporter, config):
         values = "".join(f"  {k}={v}" for k, v in o.values.items())
         tr.line(f"{o.id}  {o.status or 'not run':9}  {o.actual}{values}")
     tr.line(", ".join(f"{sum(o.status == s for o in cases.values())} {s}" for s in STATUSES))
+    if out := config.getoption("--outcomes"):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"holdback": config.getoption("--holdback"), "cases": {
+            o.id: {"status": o.status, "actual": o.actual, "stream": o.id in _held_back} for o in sorted(cases.values(), key=lambda o: o.id)}},
+            indent=1) + "\n")
     if not config.getoption("--scorecard"):
         return
     modules = {p.name for p in HERE.glob("test_*.py")}
