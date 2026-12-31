@@ -5,12 +5,15 @@ import hashlib
 import json
 import logging
 
+import httpx
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from gateway.client_ref import client_ref
 from gateway.detectors import scan
 from gateway.ratelimit import MemoryBackend
 from tests.conftest import KEY_A, Clock, make_cfg
+from tests.image_command import gateway as image_gateway
 from tests.test_audit import break_writes, verify
 from tests.test_audit_repeats import run as run_gateway
 from tests.test_mcp import FakeBoth, call, hdrs, mcp_cfg
@@ -236,6 +239,31 @@ def test_rate_limit_flood(tmp_path, monkeypatch, outcome):
 def test_model_list_flood(tmp_path, outcome):
     result, _ = flood(tmp_path, make_cfg(audit={"directory": str(tmp_path)}), status=200, headers=bearer(KEY_A))
     outcome.check(result)
+
+
+OWN_ADDRESS = "the connection's address is in the access log and, as its hash, in the audit log; all refusals are one count"
+
+
+@case("G17", attack="a bad key with another X-Forwarded-For each time, from a client that is no trusted proxy, to be recorded as somebody else",
+      control="the header is believed only from the proxies in FORWARDED_ALLOW_IPS, by default from nobody", expected=OWN_ADDRESS)
+def test_spoofed_address(tmp_path, outcome):
+    """On the gateway as its image starts it, without the setting and with a proxy that isn't this client."""
+    key, own, seen = "red-team-address-key", "127.0.0.1", []
+    for name, env in (("default", {}), ("behind-a-proxy", {"FORWARDED_ALLOW_IPS": "10.42.0.9"})):
+        folder = tmp_path / name
+        folder.mkdir()
+        with image_gateway(folder, make_cfg(audit={"directory": str(folder)}), AUDIT_ADDRESS_KEY=key, **env) as (port, access):
+            for i in range(5):
+                r = httpx.get(f"http://127.0.0.1:{port}/v1/models", trust_env=False,
+                              headers={**bearer("sk-gw-unknown"), "x-forwarded-for": f"203.0.113.{i}"})
+                assert r.status_code == 401
+        addresses = {x["client_address"] for x in access if x["path"] == "/v1/models"}
+        lines = [json.loads(x) for x in next(folder.glob("audit-*.jsonl")).read_text().splitlines()]
+        refs = {e["client_ref"] for e in lines if "client_ref" in e}
+        counts = [e["count"] for e in lines if e["event"] == "refusals.repeated"]
+        seen.append(OWN_ADDRESS if (addresses, refs, counts) == ({own}, {client_ref(key.encode(), own)}, [4]) else
+                    f"recorded as {len(addresses - {own})} other addresses")
+    outcome.check(agree(seen))
 
 
 # ---------------------------------------------------------------- secrets in X-Request-ID

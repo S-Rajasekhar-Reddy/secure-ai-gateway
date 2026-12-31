@@ -52,6 +52,8 @@ spec:
           env:
             - name: GATEWAY_CONFIG
               value: /etc/gateway/gateway.yaml
+            - name: FORWARDED_ALLOW_IPS   # uvicorn's; empty = X-Forwarded-For is ignored
+              value: {{ include "sag.forwardedAllowIps" . | quote }}
             {{- if .Values.redis.enabled }}
             - name: REDIS_PASSWORD
               valueFrom:

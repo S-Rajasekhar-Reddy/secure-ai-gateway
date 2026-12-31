@@ -460,7 +460,8 @@ results table.
   - **To check a suspect address:** `kubectl exec deploy/secure-ai-gateway -- python -m gateway.client_ref 203.0.113.7` prints
     its hash; search the audit log for it. Nobody has to read the Secret for that.
   - The address is that of the connection. `X-Forwarded-For` is ignored, because any caller can send it, so behind
-    an ingress or a NAT all clients share one address and one count.
+    an ingress or a NAT all clients share one address and one count. Since phase 8 the chart value `proxy.forwardedAllowIps`
+    names proxies whose header is believed; see the phase 8 design.
 - **Alerts:** where the Prometheus Operator's API exists (or `audit.alerts.enabled=true`), the chart adds a `PrometheusRule` with
   two alerts: less than 20% of the audit volume free, and less than 10% of a node's disk free. The second is for storage
   that reports nothing about its volumes.
@@ -875,6 +876,14 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
   - **Trusted proxies:** today `X-Forwarded-For` is ignored, so behind an ingress every client shares one address,
     one bad-key count and one keyed hash in the audit log. Add a chart value for trusted proxies (uvicorn's
     `--forwarded-allow-ips`), off by default, with a test.
+    - **As built (31 Dec):** `proxy.forwardedAllowIps`, a list of addresses and networks separated by commas, becomes uvicorn's env var
+      `FORWARDED_ALLOW_IPS`. The image sets it to empty, which trusts nobody; not set at all, uvicorn would trust 127.0.0.1. From a
+      trusted proxy, the client is the last address in the header that isn't a trusted one, so what a client puts in front isn't believed.
+      It then counts for refusals, the access log and the audit log's hash.
+    - The chart refuses `*`, `/0` and anything that isn't an address: with `*` uvicorn takes the first address, which is the client's own claim.
+      Whoever has a trusted address can claim to be any client, so only the proxies belong in the list.
+    - Tests and red-team case G17 run uvicorn with the command and environment of the Dockerfile. This cluster has no ingress controller,
+      so on k3s only the default (ignored) has been seen.
   - **B14:** document an example header timeout for the ingress in front of the gateway.
 - **Base image and dependencies:** refresh the pinned base digest and re-lock (the phase 8 checklist item). CVE-scan
   both images (trivy or grype, if installable without new project dependencies) and record the result.

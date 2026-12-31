@@ -4,6 +4,10 @@ In the cluster:  http://{{ include "sag.fullname" . }}.{{ .Release.Namespace }}.
 From your laptop:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "sag.fullname" . }} 18080:{{ .Values.service.port }}
   curl -s localhost:18080/v1/models -H "Authorization: Bearer <your sk-gw- key>"
+{{- if and .Values.ingress.enabled (not .Values.proxy.forwardedAllowIps) }}
+
+Note: proxy.forwardedAllowIps is empty, so all clients behind the ingress share its address: one count of bad keys, one hash in the audit log.
+{{- end }}
 {{- if not .Values.upstreamLockdown.enabled }}
 
 Note: the model server is still reachable directly inside the cluster (upstreamLockdown.enabled=false).

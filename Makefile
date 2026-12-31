@@ -70,6 +70,13 @@ chart-lint:  ## Lint and render the chart with the local values
 	  && ! t $$api --set audit.alerts.enabled=false | grep -q "kind: PrometheusRule" \
 	  && t --set audit.alerts.enabled=true | grep -q "needs the Prometheus Operator" \
 	  || { echo "chart: wrong handling of audit.alerts.enabled"; exit 1; }
+	@# Trusted proxies: nobody by default, and nothing that would trust everybody.
+	@t() { helm template $(RELEASE) $(CHART) -f $(CHART)/values-local.yaml --set image.tag=lint "$$@" 2>&1; }; \
+	  has() { grep -A1 "name: FORWARDED_ALLOW_IPS" | grep -qF "value: \"$$1\""; }; \
+	  t | has "" && t --set-string 'proxy.forwardedAllowIps=10.42.0.7\, 10.43.0.0/16\,fd00::/8' | has "10.42.0.7,10.43.0.0/16,fd00::/8" \
+	  && for bad in '*' 0.0.0.0/0 ::/0 10.42.0.300 traefik '10.42.0.7\,*'; do \
+	       t --set-string "proxy.forwardedAllowIps=$$bad" | grep -q "is not an IP address or a network" || exit 1; done \
+	  || { echo "chart: wrong handling of proxy.forwardedAllowIps"; exit 1; }
 	@echo "chart OK"
 
 deploy: chart-lint image-import  ## Build, import and install/upgrade the gateway on k3s

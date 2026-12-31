@@ -17,10 +17,11 @@ COPY gateway ./gateway
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app \
-    GATEWAY_CONFIG=/etc/gateway/gateway.yaml
+    GATEWAY_CONFIG=/etc/gateway/gateway.yaml \
+    FORWARDED_ALLOW_IPS=""
 USER 10001:10001
 EXPOSE 8080
 # --no-access-log: the gateway writes its own access log (one JSON line per request, no prompts or keys).
-# --no-proxy-headers: the client's address is the connection's, never what an X-Forwarded-For header says.
-CMD ["python", "-m", "uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", \
-     "--no-proxy-headers"]
+# FORWARDED_ALLOW_IPS (above) names the proxies whose X-Forwarded-For header uvicorn believes. Empty: nobody's, the client's address is
+# the connection's. It must stay set: without it, uvicorn believes 127.0.0.1. The chart sets it from proxy.forwardedAllowIps.
+CMD ["python", "-m", "uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]

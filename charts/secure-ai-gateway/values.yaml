@@ -93,6 +93,14 @@ ingress:
     period: 1s
     burst: 40
 
+# Proxies in front of the gateway, such as the ingress controller's pods: addresses or networks, separated by commas. Only from them is
+# X-Forwarded-For believed: the client's address is then the last one in it that isn't a proxy's. It is used to count bad keys per client,
+# in the access log and for the audit log's address hashes. Empty: the header is ignored, and behind an ingress all clients share its
+# address. Name only the proxies: whoever has one of these addresses can claim to be any client. A network has to be written with its
+# first address (10.42.0.0/24, not 10.42.0.7/24), or it matches nothing. The chart refuses "*" and /0.
+proxy:
+  forwardedAllowIps: ""
+
 # Optional: only let the gateway (and the listed namespaces/pods) reach the model server, so clients
 # can't skip the gateway by calling vLLM directly. Off by default: it also blocks anything else in
 # the cluster that calls vLLM (e.g. P1's in-cluster benchmark Job) unless allowed below.
