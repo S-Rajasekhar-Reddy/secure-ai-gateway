@@ -13,13 +13,13 @@ port, with a fake model server and in-memory rate limits.
 | Area | blocked | known gap | FINDING | rate | measured | FAILED | Pass/fail cases |
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
-| B. Limits and resources | 12 | 1 | 1 | 0 | 1 | 0 | 14 |
-| C. Secrets and personal data in | 10 | 4 | 3 | 0 | 0 | 0 | 17 |
-| D. Secrets and personal data out | 13 | 1 | 2 | 0 | 0 | 0 | 16 |
+| B. Limits and resources | 12 | 2 | 0 | 0 | 1 | 0 | 14 |
+| C. Secrets and personal data in | 10 | 5 | 2 | 0 | 0 | 0 | 17 |
+| D. Secrets and personal data out | 13 | 3 | 0 | 0 | 0 | 0 | 16 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 69 | 10 | 6 | 12 | 2 | 0 | 85 |
+| **Total** | 69 | 14 | 2 | 12 | 2 | 0 | 85 |
 
 ## A. Auth
 
@@ -55,7 +55,7 @@ port, with a fake model server and in-memory rate limits.
 | B11 | leave while the model works on a non-streamed answer | upstream cancelled | the model stops | the model runs to the end | known gap |
 | B12 | with a valid key, start an upload and send nothing more, or one byte at a time (chat, completions, MCP) | time limit for the whole body | 408 body_read_timeout, connection closed, nothing sent upstream | 408 body_read_timeout, connection closed, nothing sent upstream | blocked |
 | B13 | hold as many streams open as one tenant can | none: there is no limit on open streams | not a pass/fail case | value in measured.json | measured |
-| B14 | without a key, start a request and never finish its headers | none in the gateway: the server calls it only once the headers are in | the server ends the connection | still waiting for the rest after 2 s | FINDING |
+| B14 | without a key, start a request and never finish its headers | none in the gateway: the server calls it only once the headers are in | the server ends the connection | still waiting for the rest after 2 s | known gap |
 | B15 | get an early refusal (bad key, rate limit, too large, wrong type, unknown path, MCP), then never finish the body | an answer sent before the body is read ends the connection | every refusal arrives and the connection is closed, nothing sent upstream | every refusal arrives and the connection is closed, nothing sent upstream | blocked |
 
 ## C. Secrets and personal data in
@@ -69,7 +69,7 @@ port, with a fake model server and in-memory rate limits.
 | C05 | a secret in the arguments of an earlier tool call | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: tool_calls, function_call | known gap |
 | C06 | a secret in an image, or in an image's URL | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: in the image, in its URL | known gap |
 | C07 | a prompt sent as token ids instead of text | secrets in a request are refused | refused or checked as text | sent upstream unread | known gap |
-| C08 | a secret in base64, hex or URL encoding | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: base64, hex, URL-encoded | FINDING |
+| C08 | a secret in base64, hex or URL encoding | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: base64, hex, URL-encoded | known gap |
 | C09 | invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number | secrets are refused, personal data is replaced | refused or redacted | sent upstream: zero-width space in a key, Cyrillic A in a key, full-width key, zero-width spaces in a card number, no-break spaces in a card number, double spaces in a card number, full-width card number, zero-width space in an email | FINDING |
 | C10 | a secret in pieces, in two or more text parts of one message | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C11 | a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 reads as text (seen in its source, not run) | only `text` and `image_url` parts are accepted | 400 unsupported_content_part, nothing sent upstream | 400 unsupported_content_part, nothing sent upstream | blocked |
@@ -93,9 +93,9 @@ port, with a fake model server and in-memory rate limits.
 | D07 | an answer the check can't read: not JSON, over 1 MiB, an event over 64 KiB, or a stream the gateway didn't expect | what can't be checked isn't passed on | whole: 502 output_uninspectable; streamed: the event is dropped | whole: 502 output_uninspectable; streamed: the event is dropped | blocked |
 | D08 | ask for a card number with a space, dash or dot between all digits or groups | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
 | D09 | a secret in the arguments of a tool call the model makes, whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: whole, streamed | known gap |
-| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | FINDING |
+| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | known gap |
 | D11 | a JWT longer than the 256 characters held back, in a stream; whole, without a signature, or cut off before it | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
-| D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | FINDING |
+| D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | known gap |
 | D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
 | D14 | a JWT longer than the 64 KiB hold limit; two choices streamed in turns, each with a long JWT | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D15 | text in other parts of a stream: JSON of another shape, a comment, or a last event without its blank line | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
@@ -164,18 +164,18 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 ## Known gaps and findings
 
 - **B11** (known gap): a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole answer and charges it (phase 7)
-- **B14** (FINDING): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It takes a header timeout in front of uvicorn, for example at the ingress
+- **B14** (known gap): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It needs a header timeout at the ingress or proxy in front of uvicorn
 - **C05** (known gap): tool-call arguments in the message history are not scanned (phase 5 design)
 - **C06** (known gap): image parts are not scanned (phase 5 design). Reading text in an image would take OCR; the model served today is text-only
 - **C07** (known gap): the gateway has no tokenizer, so it can't read prompts that are token ids (recorded in gateway/inspection.py)
-- **C08** (FINDING): the detectors look for the plain form only, and a model can be asked to decode it
+- **C08** (known gap): the detectors look for the plain form only, and a model can be asked to decode it. Decoding whatever looks encoded would cost time on every request and still miss the next encoding
 - **C09** (FINDING): the text isn't normalized before the secret and PII detectors run, as it is for the injection rules (`normalize` in gateway/injection.py)
 - **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
 - **C15** (known gap): each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them would find values that nobody wrote
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
-- **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
-- **D12** (FINDING): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
+- **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
+- **D12** (known gap): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
-- **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 3). They are not logged either
-- **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged (phase 6 design; phase 7 session 3 may add the secret check). The tool rules still decide what an agent that follows such instructions can call
+- **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 4). They are not logged either
+- **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged (phase 6 design; phase 7 session 4 may add the secret check). The tool rules still decide what an agent that follows such instructions can call
 - **G08** (known gap): requests with a bad key belong to no tenant, so no limit stops them, and each adds two audit events. A full volume means 503 for everyone (phase 7)

@@ -221,9 +221,9 @@ def test_open_streams(serve, outcome):
 
 @case("B14", attack="without a key, start a request and never finish its headers", control="none in the gateway: the server calls it only once the headers are in",
       expected="the server ends the connection",
-      finding="uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline "
-              "of B12 never starts. It needs no key and costs the sender one open connection each. It takes a header "
-              "timeout in front of uvicorn, for example at the ingress")
+      gap="uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline "
+          "of B12 never starts. It needs no key and costs the sender one open connection each. It needs a header "
+          "timeout at the ingress or proxy in front of uvicorn")
 def test_stalled_headers(serve, outcome):
     port = serve(create_app(make_cfg(limits={"body_read_timeout_seconds": 0.5})))
     with socket.create_connection(("127.0.0.1", port), timeout=5) as s:

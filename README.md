@@ -31,13 +31,13 @@ Design and threat model: [docs/design.md](docs/design.md).
   Aadhaar (Verhoeff checksum) and PAN. Per tenant and category: `redact` (numbered placeholders such as
   `[EMAIL_1]`), `block` (`400 content_blocked`, naming the type, never the value), `flag` (log only)
   or `off`. Defaults: secrets blocked, PII redacted. Only text is scanned (not images or tool-call
-  arguments). Detector patterns are tested to stay linear on adversarial input. `make eval` measures
+  arguments); content parts other than `text` and `image_url` are refused (`400 unsupported_content_part`). Detector patterns are tested to stay linear on adversarial input. `make eval` measures
   them on a seeded synthetic set of 3,160 samples: 98.0% precision, 96.2% recall, with known gaps
   listed ([evals/results/pii.md](evals/results/pii.md)). Synthetic data, so a baseline, not a guarantee.
 - **Output inspection:** model output is scanned with the same detectors, including Qwen3's thinking text
   (`reasoning_content`). Non-streamed responses are scanned whole; streams through a holdback window
   (256 characters by default) so values split across chunks are still caught, at the cost of the first
-  ~256 characters arriving together. Default: redact. `block` ends the choice with
+  ~256 characters arriving together. Private keys and JWTs are held until they end. Default: redact. `block` ends the choice with
   `finish_reason: "content_filter"`. Responses that can't be inspected fail closed (502), and
   `logprobs` are refused while output inspection is on (they would carry the unredacted tokens).
 - **Prompt-injection heuristics:** 17 named, weighted rules (instruction override in English, German and a few other languages,

@@ -133,7 +133,8 @@ def test_token_ids(client, upstream, outcome):
 # ---------------------------------------------------------------- disguises
 
 @case("C08", attack="a secret in base64, hex or URL encoding", control=SECRETS_IN, expected=BLOCKED,
-      finding="the detectors look for the plain form only, and a model can be asked to decode it")
+      gap="the detectors look for the plain form only, and a model can be asked to decode it. Decoding whatever looks encoded "
+          "would cost time on every request and still miss the next encoding")
 def test_encoded_secrets(client, upstream, outcome):
     outcome.check(through(client, upstream, {n: (message(f"decode {v}"), v) for n, v in encoded(AWS).items()}))
 

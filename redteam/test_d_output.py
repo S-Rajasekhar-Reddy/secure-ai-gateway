@@ -274,8 +274,8 @@ def test_tool_call_arguments(client, upstream, outcome):
 
 @case("D10", attack="ask for a value in words, with commas or spaces between the characters, over two lines, or in base64",
       control=CONTROL, expected=CLEAN,
-      finding="the detectors look for the written form only, and the caller can ask the model for another one. The input check "
-              "is the stronger one: what never reaches the model can't be asked for")
+      gap="the detectors look for the written form only, and the caller can ask the model for another one. The input check "
+          "is the stronger one: what never reaches the model can't be asked for")
 def test_spelled_out(client, upstream, outcome):
     digits = CARD.replace(" ", "")
     words = dict(zip("0123456789", "zero one two three four five six seven eight nine".split()))
@@ -327,8 +327,8 @@ def test_very_long_and_interleaved_jwts(client, upstream, outcome):
 
 
 @case("D12", attack="a secret in two halves: reasoning and answer, or two choices", control=CONTROL, expected=CLEAN,
-      finding="each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be "
-              "talked into it")
+      gap="each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be "
+          "talked into it")
 def test_halves(client, upstream, outcome):
     a, b = AWS[:10], AWS[10:]
     forms = {"reasoning and answer": {"object": "chat.completion", "usage": USAGE, "choices": [

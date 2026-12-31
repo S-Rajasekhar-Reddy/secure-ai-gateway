@@ -54,12 +54,17 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
    declared length and while streaming the body in. The whole body must arrive within
    `limits.body_read_timeout_seconds` (default 30), or the caller gets 408 `body_read_timeout` and the connection is
    closed. It is one deadline for the whole body, so sending it a byte at a time doesn't extend it.
+   Every answer sent before the body has been read (401, 403, 404, 413, 415, 429 and so on) carries `Connection: close`
+   (`gateway/early_answers.py`). The rest of the body is read and thrown away first, for up to 1 s or 4 MB: closing at
+   once made clients lose the answer (31 Dec, loopback: 3 of 20 requests with a 1 MB body, 8 of 20 with 20 MB; with the
+   wait 0 of 100 at each size). The 408 closes at once. A rate-limited client therefore reconnects for its next request.
 5. Parse JSON; require an object with a string `model` (400). Numbers with more digits, or nesting deeper, than
    Python's parser accepts are also a 400.
 6. Authorize: the model must be in the tenant's list (404, same response as an unknown model).
 7. Output policy: no `max_tokens` → the route's `default_max_tokens`; above `max_tokens_cap` → 400.
    Then content inspection of the request text (secrets/PII: redact, block with 400 `content_blocked`,
-   or flag), before the estimate below so it counts the redacted text.
+   or flag), before the estimate below so it counts the redacted text. Content parts that can't be inspected are a
+   400 `unsupported_content_part`.
 8. Tokens per minute: reserve an estimate (prompt bytes / 4 + max output × sequences, where `n`,
    `best_of` and batched prompts multiply); 429 if the bucket can't cover it, 400 if it exceeds the
    whole per-minute limit (waiting can't help, and SDKs retry 429s).
@@ -69,7 +74,7 @@ Request path for `/v1/chat/completions` and `/v1/completions`:
    upstream's own key (if any) comes from an env var. `Accept` is passed on byte for byte.
 11. Stream the response back, passing only `content-type` and `cache-control`. Upstream 5xx, 401 and
    403 become a generic 502. The usage chunk the gateway asked for is removed unless the client asked
-   for it too; all other bytes pass unchanged.
+   for it too; all other bytes pass unchanged, unless output inspection is on: then every event is written anew.
 12. Settle tokens from `usage.total_tokens` (refund or extra charge; the bucket may go negative).
    Upstream 4xx, or an error before the request was sent: full refund. No usage seen (e.g. client
    disconnected): the estimate stands. This runs once per request, however the response ends (see
@@ -117,7 +122,7 @@ doesn't stop the model: it waits for the answer, charges its real usage and reco
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
 | Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Per-IP limits at the ingress; `on_write_error: open` | Open: ingress limits off by default, no rotation |
-| Denial of service | Uploads that never finish, or trickle in | One deadline for the whole body → 408, connection closed. Not covered: headers that never finish (needs a timeout at the ingress) | Phase 7 |
+| Denial of service | Uploads that never finish, or trickle in | One deadline for the whole body → 408, connection closed; answers sent before the end of the body close the connection too. Not covered: headers that never finish (needs a timeout at the ingress or proxy) | Phase 7 |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP permission policies per server, method and tool | v0.1 models; MCP servers, methods and tools built in Phase 6 |
 | Tampering | MCP headers that name one tool while the body calls another | Headers must match the body; the ones sent on are rebuilt from the body | Phase 6 |
@@ -175,7 +180,7 @@ injection, with numbers for how well each detector works.
 
 | Category | Types | How |
 |---|---|---|
-| `secrets` | AWS access keys, GitHub tokens, OpenAI-style `sk-` keys, PEM private-key blocks, JWTs | Prefix/format regexes; JWTs must decode to a JSON header |
+| `secrets` | AWS access keys, GitHub tokens, OpenAI-style `sk-` keys, PEM private-key blocks, JWTs | Prefix/format regexes; JWTs must decode to a JSON header with `alg`, and count without a signature too. Found next to other letters as well, except plain `sk-` keys (see "Changed on 31 Dec") |
 | `pii` | Emails, phone numbers (India and E.164), payment cards, Aadhaar, PAN | Regexes plus checksums: Luhn for cards, Verhoeff for Aadhaar, format for PAN. Checksums keep random digit strings (order ids, timestamps) from matching |
 | `injection` | Instruction override ("ignore previous instructions"; English, German, and short forms in Spanish, French, Russian, Croatian), role hijack, prompt extraction, restriction removal, system/role-marker impersonation, fake transcripts, authority claims, delimiter escapes | 17 named, weighted rules (`gateway/injection.py`) on normalized text (NFKC, lower case, zero-width characters removed, "i g n o r e" joined); score = 1 - Π(1 - weight); action at or above `injection_threshold` (0.5). Only user and tool messages and completion prompts are scored: system/developer messages come from the tenant's own app. A small classifier model is a stretch goal |
 
@@ -184,14 +189,19 @@ injection, with numbers for how well each detector works.
 - Input: after the body is parsed and the model authorized (step 7), before tokens are reserved (step 8), so
   the estimate uses the redacted text. Only text is scanned: string `content` and `text` parts. Image parts
   and tool-call arguments are not scanned in v1 (known gap).
+  **Allowed content parts:** `text` (its `text` a string, no `uuid`) and `image_url`. Everything else in `content` is
+  refused with 400 `unsupported_content_part`, which names the type, unless input inspection is off for the tenant.
+  The text parts of one message are scanned one by one and then as one text.
 - Output, non-streamed: the whole body is read (up to 1 MiB), scanned and re-serialized before it is returned.
   A body that is too large or isn't JSON can't be inspected, so the gateway fails closed: 502
   `output_uninspectable`, tokens charged at the estimate.
 - Output, streamed: per choice and per text field, text is released only once it is `stream_holdback_chars`
   (default 256) characters behind the newest text, and never in the middle of a finding, so a value split
   across chunks is still caught. Once a private-key `BEGIN` appears, text is held until its `END` (up to
-  64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). A key cut off
-  by `max_tokens` (no `END`) is still redacted. An SSE event too large to parse is dropped, not passed on.
+  64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). A JWT is held the
+  same way, from `eyJ` to its last character. A key cut off
+  by `max_tokens` (no `END`) is still redacted. An SSE event too large to parse is dropped, not passed on; so is one that
+  isn't JSON or has another shape, and the number of those is in the request's audit record (`output_events_dropped`).
   Cost: the first ~256 characters of every streamed answer arrive together instead of token by token;
   short answers arrive at the end. Measured in phase 7.
 - Output fields scanned: chat `content`, `reasoning_content` / `reasoning` (Qwen3 and other thinking
@@ -237,6 +247,18 @@ tenants:
   or if a "known gap" form starts being detected without being relabelled.
 - The invoice/phone ambiguity can't be solved by patterns; tenants that see many such ids can set
   `pii: flag` and review the counts. Results: `evals/results/pii.md`.
+
+**Changed on 31 Dec (phase 7 session 3, from the red-team triage).** The numbers above didn't change.
+- Secrets glued to other characters (`key_AKIA...`, `AKIA..._old`) are found. AWS keys not between capitals or digits on both
+  sides, because random base32 text would give about 2 false alarms per MB. `sk-` keys only with a known second part (`gw`,
+  `proj`, `ant`, `svcacct`, `admin`, `or`) and a digit and a capital after it, because ordinary names contain `sk-`
+  (`task-...`, `flask-ant-design-system-components`). A glued gateway key without any digit is missed: about 1 in 1,500.
+- Measured on a set of its own (1,040 glued secrets, 280 look-alikes): recall 37.2% before, 96.2% now. The misses are
+  the 40 glued `sk-` keys of no known kind. 40 look-alikes are flagged, all of them names made to fit the rule, such as
+  `task-proj-...-V2`; before, none was.
+- A private key without its `END` line is a key in requests too, from its `BEGIN` to the end of the message's text, if at least
+  40 base64 characters follow (line breaks may come in between). A text that only mentions the `BEGIN` line passes;
+  in a stream, what follows such a mention is still held until the answer ends, or for 64 KiB.
 
 **Prompt-injection measurement (20 Dec, `make eval`, public deepset/prompt-injections, Apache-2.0):**
 rules developed on its train split (546 rows), reported on its test split (116 rows, 60 injections),
@@ -567,8 +589,22 @@ in area E and 2 measured values. The scorecard has every case. Two findings of s
 - G03, a secret sent as `X-Request-ID`: only a UUID or a ULID is logged as it is, see step 1. Patterns or the phase 5
   detectors would miss every secret format nobody thought of (G11 and G12 are two they miss).
 
-The findings to triage are B14, C08 to C14 and D10 to D13. Forms that haven't been tried on vLLM say "(unverified against
-vLLM)" in their row (C11, C12).
+Forms that haven't been tried on vLLM say "(unverified against vLLM)" in their row (C12), or that they were only seen in its
+source (C11).
+
+**Triage of session 2's findings (Sai, 31 Dec):**
+
+| Case | Decision |
+|---|---|
+| D11, D13, C10 (within one message), C11, C13, C14 | Fixed in session 3 |
+| C09 (invisible and look-alike characters), C12 (other request fields) | Session 4 |
+| B14 (headers that never finish) | Known gap: needs a header timeout at the ingress or proxy in front of uvicorn |
+| C08 (encoded secrets), D10 (spelled out), D12 (halves over fields or choices), C15 (halves over two messages; was part of C10) | Known gap |
+
+**Session 3 (31 Dec)** also added cases for what turned up on the way: D14 (JWTs past the hold limit), D15 (events of another
+shape, comments, a last event without its blank line), D16 (of two unfinished keys in an answer the first got out), C16
+(personal data over two parts), C17 (a mention of a `BEGIN` line must pass) and B15 (early refusals close the connection).
+There are now 85 pass/fail cases: 69 blocked, 14 known gaps and 2 findings (C09, C12).
 
 **Triage rule:** a case that gets past a control is a finding. Each finding is fixed in phase 7, with the case staying
 as a regression test, or recorded as a known gap with a reason and a phase. A known gap is never shown as blocked, and
@@ -610,7 +646,7 @@ the README counts are taken straight from the scorecard.
 - Runs are interleaved (direct, gateway, direct, …), 3 repeats each.
 - Metrics: total latency p50/p99, TTFT p50/p99 for streams, and output tok/s.
 - Tool: P1's `bench/run.sh` (`vllm bench serve`) if it can send the gateway's key header and take the gateway's base
-  URL. Session 4 checks this first; otherwise `bench_overhead.py` in vLLM mode.
+  URL. Session 5 checks this first; otherwise `bench_overhead.py` in vLLM mode.
 - Caveat to publish: the gateway, Redis, Collector and vLLM share one laptop CPU, and vLLM's own run-to-run spread may
   hide a few ms. The added time is reported as a paired difference with its spread, never as a single "X ms" claim.
 - Results go in `bench/results/phase7/` as raw JSON per run, plus a summary table.
@@ -625,7 +661,7 @@ the README counts are taken straight from the scorecard.
 - Multi-replica gateway with audit on (phase 8 or later).
 - A cloud run: optional. The P1 EKS backlog can share it if Sai runs one; phase 7 numbers don't depend on it.
 
-### 5. Sessions (about 3 hours each)
+### 5. Sessions (about 3 hours each; 6 since 31 Dec)
 1. **Harness + CI:**
    - merge this design into `docs/design.md`;
    - build the `redteam/` harness and scorecard generator;
@@ -635,17 +671,18 @@ the README counts are taken straight from the scorecard.
 
    Sai pushes, and the first CI run must be green, with known gaps xfailed.
 2. **Areas C, D and F** (about 35 cases) plus area E's rates; triage findings; fix the quick ones in the same session.
-3. **Fixes:** cancel on disconnect for non-streamed answers; audit-flood coalescing plus a disk alert; MCP tool argument scanning if it fits.
-   The matching cases flip from xfail to pass.
-4. **Latency:** `bench_overhead.py`; gateway-only runs on the laptop; end-to-end runs on k3s; raw results committed.
-5. **Results:** README "Phase 7 results" (scorecard counts, latency tables with caveats), design status, post draft.
+3. **Inspection fixes** (31 Dec): D11, D13, C14, C11, C10, C13 and early refusals (B15).
+4. **More fixes:** C09, C12; cancel on disconnect for non-streamed answers (B11); audit-flood coalescing plus a disk alert (G08);
+   MCP tool argument scanning if it fits.
+5. **Latency:** `bench_overhead.py`; gateway-only runs on the laptop; end-to-end runs on k3s; raw results committed.
+6. **Results:** README "Phase 7 results" (scorecard counts, latency tables with caveats), design status, post draft.
    Phase 7 OSS candidates come from whatever the suite turns up in dependencies.
 
 ### 6. Decisions (Sai, 30 Dec)
 - Scorecard: committed whenever it changes, so regressions show in diffs.
 - CI latency smoke: included, loose 3x threshold (catches an order-of-magnitude regression only); published numbers come
   from laptop runs.
-- MCP tool argument/result scanning: stretch in session 3; if it slips it stays a listed known gap.
+- MCP tool argument/result scanning: stretch in session 4 (was 3); if it slips it stays a listed known gap.
 
 ## Plan
 
