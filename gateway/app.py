@@ -10,6 +10,7 @@ import httpx
 from fastapi import FastAPI
 
 from .config import GatewayConfig, load_config
+from .early_answers import CloseAfterEarlyAnswer
 from .handlers import Gateway, lifespan_for
 from .ratelimit import Backend
 from .routes import ROUTES
@@ -24,6 +25,7 @@ def create_app(cfg: GatewayConfig | None = None, transport: httpx.AsyncBaseTrans
     # gateway/tracing.py deliberately doesn't.
     app = FastAPI(title="secure-ai-gateway", lifespan=lifespan_for(gw), docs_url=None, redoc_url=None, openapi_url=None,
                   telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
+    app.add_middleware(CloseAfterEarlyAnswer)
     for path, endpoint, methods in ROUTES:
         app.add_api_route(path, endpoint, methods=methods, include_in_schema=False)
     return app

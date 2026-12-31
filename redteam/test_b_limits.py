@@ -230,3 +230,36 @@ def test_stalled_headers(serve, outcome):
         s.sendall(f"POST {CHAT} HTTP/1.1\r\nhost: gateway\r\n".encode())
         _, closed = read_to_end(s, timeout=2)
     outcome.check("the server ends the connection" if closed else "still waiting for the rest after 2 s")
+
+
+@case("B15", attack="get an early refusal (bad key, rate limit, too large, wrong type, unknown path, MCP), then never finish the body",
+      control="an answer sent before the body is read ends the connection",
+      expected="every refusal arrives and the connection is closed, nothing sent upstream")
+def test_early_refusals(serve, upstream, outcome):
+    port = serve(create_app(mcp_cfg(**limits(requests=1)), transport=httpx.MockTransport(upstream.handler), limiter_backend=frozen()))
+    key, bad = f"authorization: Bearer {KEY_A}", "authorization: Bearer sk-gw-unknown"
+    json_type, size = "content-type: application/json", "content-length: 1000"
+    attacks = {"no key": (401, CHAT, size), "bad key": (401, CHAT, bad, size), "chunked": (401, CHAT, "transfer-encoding: chunked"),
+               "wrong type": (415, CHAT, key, "content-type: text/plain", size), "rate limit": (429, CHAT, key, json_type, size),
+               "too large": (413, CHAT, f"authorization: Bearer {KEY_B}", json_type, "content-length: 100000000"),
+               "unknown path": (404, "/v1/embeddings", key, size), "MCP without a key": (401, "/mcp/tools", json_type, size),
+               "MCP from a web page": (403, "/mcp/tools", key, "origin: https://evil.example", size)}
+    opened, wrong, stop = {}, [], threading.Event()
+    try:
+        for name, (status, path, *headers) in attacks.items():
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            s.sendall("\r\n".join([f"POST {path} HTTP/1.1", "host: gateway", *headers, "", ""]).encode())
+            opened[name] = s, s.recv(65_536)
+            assert opened[name][1].startswith(f"HTTP/1.1 {status}".encode()), (name, opened[name][1])
+        for s, _ in opened.values():
+            trickle(s, stop)
+        for name, (s, head) in opened.items():
+            rest, closed = read_to_end(s, timeout=3)
+            if not closed or b"\r\nconnection: close\r\n" not in (head + rest).lower():
+                wrong.append(name)
+    finally:
+        stop.set()
+        for s, _ in opened.values():
+            s.close()
+    outcome.check(f"left open: {', '.join(wrong)}" if wrong else "every refusal arrives and the connection is closed" +
+                  (", nothing sent upstream" if not upstream.requests else ", but sent upstream"))

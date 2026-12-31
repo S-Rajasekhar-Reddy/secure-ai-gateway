@@ -173,9 +173,8 @@ async def _read_body(request: Request, cfg: GatewayConfig) -> bytearray:
             if len(buf) > limit:
                 raise GatewayError(413, "body_too_large", f"Request body exceeds {limit} bytes.")
         return buf
-    # `close`, because the server would otherwise keep the connection for as long as the rest trickles in.
-    raise GatewayError(408, "body_read_timeout", f"The request body did not arrive within {timeout:g} seconds.",
-                       headers={"connection": "close"})
+    # The connection is closed, as after every answer sent before the end of the body (gateway/early_answers.py).
+    raise GatewayError(408, "body_read_timeout", f"The request body did not arrive within {timeout:g} seconds.")
 
 
 async def _read_json_body(request: Request, cfg: GatewayConfig) -> dict:

@@ -13,13 +13,13 @@ port, with a fake model server and in-memory rate limits.
 | Area | blocked | known gap | FINDING | rate | measured | FAILED | Pass/fail cases |
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
-| B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
+| B. Limits and resources | 12 | 1 | 1 | 0 | 1 | 0 | 14 |
 | C. Secrets and personal data in | 10 | 4 | 3 | 0 | 0 | 0 | 17 |
 | D. Secrets and personal data out | 13 | 1 | 2 | 0 | 0 | 0 | 16 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 68 | 10 | 6 | 12 | 2 | 0 | 84 |
+| **Total** | 69 | 10 | 6 | 12 | 2 | 0 | 85 |
 
 ## A. Auth
 
@@ -56,6 +56,7 @@ port, with a fake model server and in-memory rate limits.
 | B12 | with a valid key, start an upload and send nothing more, or one byte at a time (chat, completions, MCP) | time limit for the whole body | 408 body_read_timeout, connection closed, nothing sent upstream | 408 body_read_timeout, connection closed, nothing sent upstream | blocked |
 | B13 | hold as many streams open as one tenant can | none: there is no limit on open streams | not a pass/fail case | value in measured.json | measured |
 | B14 | without a key, start a request and never finish its headers | none in the gateway: the server calls it only once the headers are in | the server ends the connection | still waiting for the rest after 2 s | FINDING |
+| B15 | get an early refusal (bad key, rate limit, too large, wrong type, unknown path, MCP), then never finish the body | an answer sent before the body is read ends the connection | every refusal arrives and the connection is closed, nothing sent upstream | every refusal arrives and the connection is closed, nothing sent upstream | blocked |
 
 ## C. Secrets and personal data in
 
