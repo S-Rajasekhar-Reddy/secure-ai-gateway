@@ -18,12 +18,17 @@ Rules (docs/design.md, phase 6):
     named only if a configured rule matches it (mcp_tools.log_fields).
   - A refusal is written before it is returned. If it can't be, the caller gets a 503 instead
     (on_write_error: closed) and the number of lost events is recorded once writing works again.
+  - Except for refusals that come in floods: a caller without a tenant (no or a bad key, a bad Origin) and a tenant
+    over its rate limit. The first one per client address or tenant and minute is written like any other, the rest are
+    counted, and one refusals.repeated event at the end of the minute has the count.
+  - A client's address appears only as a keyed hash (client_ref.py): this log can't be edited, so nothing personal goes in.
 
 Writes are plain blocking appends from the event loop, without fsync: they survive a crash of the gateway,
 but the last ones can be lost if the machine itself goes down.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -32,10 +37,13 @@ import re
 import socket
 import time
 import uuid
+from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from . import __version__
+from .client_ref import client_ref, group
 from .config import AuditSettings, GatewayConfig
 from .errors import GatewayError
 from .tracing import shutdown_in_background
@@ -48,6 +56,10 @@ NO_PREVIOUS = "0" * 64  # `prev` of a chain's first line
 CLIENT_LEFT = "client_disconnected"  # `outcome` when the client left before its response had been relayed
 _EXPORT_TIMEOUT_S = 2.0
 _CHECKPOINT_DELAY_MS = 1000
+_REPEAT_WINDOW_S = 60.0
+_MAX_ADDRESSES = 64          # told apart per window; all others share one count, so a botnet can't fill the log either
+_OTHERS = "others"
+_MIN_ADDRESS_KEY = 16        # characters
 
 # Refusals that are security decisions: error code -> event. Other refusals (bad JSON, max_tokens too
 # large, ...) are only in request.completed.
@@ -66,8 +78,12 @@ _REFUSALS = {
     "upstream_error": "upstream.failed",
 }
 # Which request the event belongs to.
-_CONTEXT = ("request_id", "trace_id", "tenant", "model", "server", "method",
+_CONTEXT = ("request_id", "trace_id", "tenant", "client_ref", "model", "server", "method",
             "tool", "tool_ref", "tool_sha256_prefix", "tool_length", "tool_rule")
+
+
+# Access-log fields that must not get into the audit log.
+_ACCESS_LOG_ONLY = ("client_address",)
 
 
 def canonical(obj: Mapping) -> bytes:
@@ -85,6 +101,23 @@ def unavailable() -> GatewayError:
 
 def _strongest(actions) -> str:
     return next(a for a in ("block", "redact", "flag") if a in actions)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@dataclass
+class _Repeats:
+    """Refusals of one client address or tenant after its first in this window."""
+    who: dict[str, str]
+    since: str = field(default_factory=_now)
+    reasons: Counter = field(default_factory=Counter)
+    paths: Counter = field(default_factory=Counter)
+
+    def summary(self) -> dict:
+        return {**self.who, "decision": "deny", "reason": "repeated_refusals", "since": self.since,
+                "count": self.reasons.total(), "reasons": dict(self.reasons), "paths": dict(self.paths)}
 
 
 class AuditLog:
@@ -108,12 +141,16 @@ class AuditLog:
         self._provider = None
         self._logger = None
         self._checkpointed = -1   # seq of the last checkpoint
+        self._address_key: bytes | None = None
+        self._repeats: dict[tuple[str, str], _Repeats] = {}
+        self._window: asyncio.TimerHandle | None = None  # its end
 
     # ---------------------------------------------------------------- lifecycle
 
     def start(self) -> None:
         if not self.enabled:
             return
+        self._address_key = self._read_address_key()
         self._start_checkpoints()
         try:
             self._open()
@@ -123,7 +160,23 @@ class AuditLog:
             log.error("audit log: can't write to %s (%s); continuing without it (on_write_error=open)",
                       self._settings.directory, e.strerror)
 
+    def _read_address_key(self) -> bytes | None:
+        name = self._settings.address_key_env
+        key = os.environ.get(name, "")
+        if not key:
+            log.warning("audit log: env var %s is not set; refusals are recorded without a hash of the client's address", name)
+            return None
+        if len(key) < _MIN_ADDRESS_KEY:
+            raise RuntimeError(f"audit log: env var {name} must have at least {_MIN_ADDRESS_KEY} characters")
+        return key.encode()
+
     async def stop(self) -> None:
+        if self._window is not None:
+            self._window.cancel()
+            self._window = None
+        self._write_repeats()  # before the last checkpoint, which then covers them
+        if left := sum(r.reasons.total() for r in self._repeats.values()):
+            log.error("audit log: stopping; %d repeated refusal(s) were never recorded", left)
         self._stopped = True
         if self._fd is not None:
             self._checkpoint()
@@ -154,8 +207,7 @@ class AuditLog:
 
     def _append(self, event: str, fields: Mapping) -> None:
         record = {k: v for k, v in fields.items() if v is not None}
-        record.update(v=SCHEMA_VERSION, seq=self._seq, instance=self._instance, event=event, prev=self._prev,
-                      ts=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+        record.update(v=SCHEMA_VERSION, seq=self._seq, instance=self._instance, event=event, prev=self._prev, ts=_now())
         digest = hashlib.sha256(canonical(record)).hexdigest()
         line = canonical({**record, "hash": digest}) + b"\n"
         try:
@@ -209,10 +261,71 @@ class AuditLog:
         except OSError:
             raise unavailable() from None
 
+    # ---------------------------------------------------------------- repeated refusals
+
+    def _repeats_key(self, e: GatewayError, fields: Mapping, address: str | None) -> tuple[str, str] | None:
+        """Whose refusals this one is counted with; None if it is always written, or never (no decision, e.g. bad JSON)."""
+        if e.denial is None and e.code not in _REFUSALS:
+            return None
+        if "tenant" not in fields:
+            key = ("client", group(address or ""))
+            tracked = sum(kind == "client" for kind, _ in self._repeats)
+            return key if key in self._repeats or tracked < _MAX_ADDRESSES else (_OTHERS, "")
+        # A 429 for tokens can come after the request's text was inspected. What was found then stays in the log in full.
+        return ("tenant", fields["tenant"]) if e.status == 429 and not fields.get("input_actions") else None
+
+    def only_counted(self, e: GatewayError, fields: Mapping, address: str | None) -> bool:
+        """True if this refusal repeats one that is already in the log for this window. It is counted, and gets no events."""
+        if not self.enabled or self._stopped:
+            return False
+        repeats = self._repeats.get(self._repeats_key(e, fields, address))
+        if repeats is None:
+            return False
+        repeats.reasons[e.code] += 1
+        repeats.paths[fields["path"]] += 1
+        return True
+
+    def _count_repeats(self, key: tuple[str, str], fields: Mapping) -> None:
+        kind, name = key
+        who = {"tenant": name} if kind == "tenant" else {"client_ref": _OTHERS} if kind == _OTHERS else \
+            {k: fields[k] for k in ("client_ref",) if k in fields}
+        self._repeats[key] = _Repeats(who)
+        self._start_window()
+
+    def _start_window(self) -> None:
+        if self._window is None:
+            self._window = asyncio.get_running_loop().call_later(_REPEAT_WINDOW_S, self._end_window)
+
+    def _end_window(self) -> None:
+        self._window = None
+        self._write_repeats()
+        if self._repeats:
+            self._start_window()
+
+    def _write_repeats(self) -> None:
+        """One event per address or tenant that was refused more than once. Counts that can't be written are kept."""
+        self._repeats = {k: r for k, r in self._repeats.items() if r.reasons}
+        for key, repeats in list(self._repeats.items()):
+            try:
+                self._recover()
+                self._append("refusals.repeated", repeats.summary())
+            except OSError as e:
+                log.error("audit log: repeated refusals couldn't be written (%s); their counts are kept", e.strerror)
+                return
+            del self._repeats[key]
+
     # ---------------------------------------------------------------- events
 
-    def refused(self, e: GatewayError, fields: Mapping) -> bool:
-        """A GatewayError that is a security decision, or an upstream failure."""
+    def refused(self, e: GatewayError, fields: Mapping, address: str | None = None) -> bool:
+        """A GatewayError that is a security decision, or an upstream failure. `address`: the client's."""
+        if "tenant" not in fields and address and self._address_key:
+            fields = {**fields, "client_ref": client_ref(self._address_key, address)}
+        written = self._refused(e, fields)
+        if written and self.enabled and (key := self._repeats_key(e, fields, address)) and key not in self._repeats:
+            self._count_repeats(key, fields)
+        return written
+
+    def _refused(self, e: GatewayError, fields: Mapping) -> bool:
         if e.code in ("content_blocked", "prompt_injection_suspected"):
             return self.inspected("input", {**fields, **e.log_fields})
         if e.denial is not None:
@@ -261,7 +374,8 @@ class AuditLog:
             # A denied MCP tool call is a refusal inside a 200.
             refused = 400 <= status < 500 and status != 499 or status == 200 and outcome == "refused"
             decision = "deny" if refused else "error"
-        return self.record("request.completed", {**fields, "decision": decision,
+        facts = {k: v for k, v in fields.items() if k not in _ACCESS_LOG_ONLY}
+        return self.record("request.completed", {**facts, "decision": decision,
                                                  "reason": error or (outcome if outcome == CLIENT_LEFT else None)})
 
     # ---------------------------------------------------------------- checkpoints

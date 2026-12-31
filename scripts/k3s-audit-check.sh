@@ -12,7 +12,8 @@ OBS_NS=${OBS_NS:-monitoring}
 PORT=${PORT:-18083}
 MODEL=${MODEL:-Qwen/Qwen3-8B-FP8}
 KEY=sk-gw-demo-local-only-do-not-use-in-shared-clusters   # public, from values-local.yaml
-DENIED=60   # refused requests to send: 2 events each, so at least one checkpoint (every 100) falls among them
+LISTED=100  # model lists to ask for: 1 event each, so at least one checkpoint (every 100) falls among them
+DENIED=20   # with a bad key: 2 events for the first in a minute, the others are counted
 
 tmp=$(mktemp -d)
 pf=
@@ -36,7 +37,10 @@ ask() {  # ask <key> <content>: prints the status code
 [ "$(ask "$KEY" "Say hi")" = 200 ] || fail "a normal request didn't get 200"
 [ "$(ask "$KEY" "my key is AKIAIOSFODNN7EXAMPLE")" = 400 ] || fail "a secret (AWS's documentation example) wasn't blocked"
 for _ in $(seq 1 "$DENIED"); do [ "$(ask sk-gw-not-a-key hi)" = 401 ] || fail "a bad key didn't get 401"; done
-echo "sent: 1 allowed, 1 blocked, $DENIED with a bad key"
+for _ in $(seq 1 "$LISTED"); do
+  curl -sf -o /dev/null "localhost:$PORT/v1/models" -H "Authorization: Bearer $KEY" || fail "a model list was refused"
+done
+echo "sent: 1 allowed, 1 blocked, $DENIED with a bad key, $LISTED model lists"
 sleep 3   # checkpoints leave the gateway every second, and the Collector flushes its file every second
 
 pod=$(kubectl -n "$NAMESPACE" get pods -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=gateway" \

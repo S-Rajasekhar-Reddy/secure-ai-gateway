@@ -18,8 +18,8 @@ port, with a fake model server and in-memory rate limits.
 | D. Secrets and personal data out | 15 | 3 | 0 | 0 | 0 | 0 | 18 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
-| G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 81 | 12 | 0 | 12 | 2 | 0 | 93 |
+| G. Audit and logging | 15 | 0 | 1 | 0 | 0 | 0 | 16 |
+| **Total** | 84 | 11 | 1 | 12 | 2 | 0 | 96 |
 
 ## A. Auth
 
@@ -162,12 +162,15 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 | G05 | use the model and leave before the answer, to keep the request off the record | every request ends in one audit event | recorded: client_disconnected, status 499 | recorded: client_disconnected, status 499 | blocked |
 | G06 | keep going while the audit disk is full | fail closed | 503 audit_unavailable; the model is called for the first request only | 503 audit_unavailable; the model is called for the first request only | blocked |
 | G07 | break the hash chain with the content of the attacks in G01 to G05 | the log stays verifiable | verify_audit.py passes | verify_audit.py passes | blocked |
-| G08 | 1,000 requests with a bad key | the audit log can't be filled from outside | under 64 KiB added | over 64 KiB added | known gap |
+| G08 | 1,000 requests with a bad key | per client address, one refusal per minute is written, the rest are counted | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
 | G09 | an AWS access key as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G10 | a JWT as X-Request-ID, whole or with its signature cut short | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G11 | a gateway key behind a prefix (req-sk-gw-...) as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G12 | a secret in base64, which no detector sees, as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G13 | a phone number as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
+| G14 | 1,000 requests with a bad key, two from each of 500 addresses | 64 addresses are told apart per minute, the others are counted together | under 128 KiB added; every request is in the log or its counts; verify_audit.py passes | under 128 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
+| G15 | 1,000 requests over a tenant's rate limit | per tenant, one refusal per minute is written, the rest are counted | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
+| G16 | 1,000 model lists with a valid key | requests per minute | under 64 KiB added | over 64 KiB added | FINDING |
 
 ## Known gaps and findings
 
@@ -182,4 +185,4 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 4). They are not logged either
 - **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged (phase 6 design; phase 7 session 4 may add the secret check). The tool rules still decide what an agent that follows such instructions can call
-- **G08** (known gap): requests with a bad key belong to no tenant, so no limit stops them, and each adds two audit events. A full volume means 503 for everyone (phase 7)
+- **G16** (FINDING): GET /v1/models has no rate limit, and each call adds an audit event, so any tenant can fill the volume

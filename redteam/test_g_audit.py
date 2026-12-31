@@ -9,8 +9,10 @@ import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from gateway.detectors import scan
-from tests.conftest import KEY_A, make_cfg
+from gateway.ratelimit import MemoryBackend
+from tests.conftest import KEY_A, Clock, make_cfg
 from tests.test_audit import break_writes, verify
+from tests.test_audit_repeats import run as run_gateway
 from tests.test_mcp import FakeBoth, call, hdrs, mcp_cfg
 
 from .attacks import CHAT, bearer, chat, send_raw
@@ -175,17 +177,65 @@ def test_log_still_verifies(make_client, logs, tmp_path, outcome):
     outcome.check("verify_audit.py passes" if code == 0 and text.startswith("OK ") else f"verify_audit.py exits with {code}")
 
 
-@case("G08", attack="1,000 requests with a bad key", control="the audit log can't be filled from outside",
-      expected="under 64 KiB added",
-      gap="requests with a bad key belong to no tenant, so no limit stops them, and each adds two audit events. A full volume "
-          "means 503 for everyone (phase 7)")
-def test_bad_key_flood(audited, logs, outcome):
-    before = logs.path.stat().st_size
-    for _ in range(1000):
-        assert audited.get("/v1/models", headers=bearer("sk-gw-unknown")).status_code == 401
-    added = logs.path.stat().st_size - before
-    outcome.measure(audit_bytes_per_bad_key_request=added / 1000)
-    outcome.check("under 64 KiB added" if added < 65_536 else "over 64 KiB added")
+KIB = 1024
+FLOOD = 1000  # requests
+
+
+def flood(tmp_path, cfg, *, status: int, address="203.0.113.7", allowed=0, **request) -> tuple[str, int]:
+    """Send FLOOD requests within a minute, from 500 addresses if there is an {i} in the address; the first `allowed` get a 200. What that did to
+    the audit log, and the bytes it added."""
+    async def attack(gw):
+        size = next(tmp_path.glob("audit-*.jsonl")).stat().st_size  # of chain.start
+        for i in range(FLOOD):
+            r = await gw.call(address=address.format(i=f"{i // 250 % 2}.{i % 250}"), **request)
+            assert r.status_code == (200 if i < allowed else status)
+        return size
+    before = run_gateway(cfg, attack)
+    path = next(tmp_path.glob("audit-*.jsonl"))
+    added = path.stat().st_size - before
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    known = sum(e["event"] == "request.completed" for e in lines) + sum(e.get("count", 0) for e in lines)
+    size = next((f"under {n} KiB added" for n in (64, 128) if added < n * KIB), f"{added / KIB:.0f} KiB added")
+    return (f"{size}; {'every request is in the log or its counts' if known == FLOOD else f'{known} of {FLOOD} requests recorded'}; "
+            f"verify_audit.py {'passes' if verify(tmp_path)[0] == 0 else 'fails'}"), added
+
+
+ONE_A_MINUTE = "one refusal per minute is written, the rest are counted"
+ALL_COUNTED = "every request is in the log or its counts; verify_audit.py passes"
+
+
+@case("G08", attack="1,000 requests with a bad key", control=f"per client address, {ONE_A_MINUTE}",
+      expected=f"under 64 KiB added; {ALL_COUNTED}")
+def test_bad_key_flood(tmp_path, outcome):
+    result, added = flood(tmp_path, make_cfg(audit={"directory": str(tmp_path)}), status=401, headers=bearer("sk-gw-unknown"))
+    outcome.measure(audit_bytes_per_bad_key_request=added / FLOOD)
+    outcome.check(result)
+
+
+@case("G14", attack="1,000 requests with a bad key, two from each of 500 addresses", control="64 addresses are told apart per minute, the "
+      "others are counted together", expected=f"under 128 KiB added; {ALL_COUNTED}")
+def test_bad_key_flood_from_many_addresses(tmp_path, monkeypatch, outcome):
+    monkeypatch.setenv("AUDIT_ADDRESS_KEY", "red-team-address-key")
+    result, added = flood(tmp_path, make_cfg(audit={"directory": str(tmp_path)}), status=401, headers=bearer("sk-gw-unknown"),
+                          address="10.0.{i}")
+    outcome.measure(audit_bytes_from_500_addresses=added)
+    outcome.check(result)
+
+
+@case("G15", attack="1,000 requests over a tenant's rate limit", control=f"per tenant, {ONE_A_MINUTE}",
+      expected=f"under 64 KiB added; {ALL_COUNTED}")
+def test_rate_limit_flood(tmp_path, monkeypatch, outcome):
+    monkeypatch.setattr("gateway.handlers.MemoryBackend", lambda: MemoryBackend(clock=Clock()))  # it stands still
+    cfg = make_cfg(audit={"directory": str(tmp_path)}, default_limits={"requests_per_minute": 1, "tokens_per_minute": 100_000})
+    result, _ = flood(tmp_path, cfg, status=429, allowed=1, method="POST", path=CHAT, headers=bearer(KEY_A), json=chat())
+    outcome.check(result)
+
+
+@case("G16", attack="1,000 model lists with a valid key", control="requests per minute", expected="under 64 KiB added",
+      finding="GET /v1/models has no rate limit, and each call adds an audit event, so any tenant can fill the volume")
+def test_model_list_flood(tmp_path, outcome):
+    _, added = flood(tmp_path, make_cfg(audit={"directory": str(tmp_path)}), status=200, headers=bearer(KEY_A))
+    outcome.check("under 64 KiB added" if added < 64 * KIB else "over 64 KiB added")
 
 
 # ---------------------------------------------------------------- secrets in X-Request-ID

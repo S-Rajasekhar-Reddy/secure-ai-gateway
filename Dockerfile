@@ -21,4 +21,6 @@ ENV PYTHONUNBUFFERED=1 \
 USER 10001:10001
 EXPOSE 8080
 # --no-access-log: the gateway writes its own access log (one JSON line per request, no prompts or keys).
-CMD ["python", "-m", "uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+# --no-proxy-headers: the client's address is the connection's, never what an X-Forwarded-For header says.
+CMD ["python", "-m", "uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", \
+     "--no-proxy-headers"]

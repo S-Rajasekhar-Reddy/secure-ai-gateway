@@ -1,0 +1,53 @@
+{{- $a := .Values.audit.alerts }}
+{{- $enabled := toString $a.enabled }}
+{{- if not (has $enabled (list "auto" "true" "false")) }}
+{{- fail "audit.alerts.enabled must be auto, true or false" }}
+{{- end }}
+{{- $api := .Capabilities.APIVersions.Has "monitoring.coreos.com/v1" }}
+{{- if and (eq $enabled "true") (not $api) }}
+{{- fail "audit.alerts.enabled=true needs the Prometheus Operator's API (monitoring.coreos.com/v1)" }}
+{{- end }}
+{{- if and $api (ne $enabled "false") .Values.config.audit.directory .Values.audit.persistence.enabled }}
+{{- $claim := .Values.audit.persistence.existingClaim | default (printf "%s-audit" (include "sag.fullname" .)) }}
+{{- $sel := printf "namespace=%q, persistentvolumeclaim=%q" .Release.Namespace $claim }}
+{{- $closed := ne (.Values.config.audit.on_write_error | default "closed") "open" }}
+{{- $full := ternary "When it is full, the gateway answers every request with 503." "When it is full, requests are no longer recorded." $closed }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "sag.fullname" . }}-audit
+  labels:
+    {{- include "sag.labels" . | nindent 4 }}
+    {{- with $a.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: secure-ai-gateway.audit
+      rules:
+        - alert: GatewayAuditVolumeFillingUp
+          expr: |
+            kubelet_volume_stats_available_bytes{ {{- $sel -}} }
+              / kubelet_volume_stats_capacity_bytes{ {{- $sel -}} }
+              < {{ $a.volumeFreeBelow }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The gateway's audit volume is filling up"
+            description: {{ printf "Only {{ $value | humanizePercentage }} of volume %s is free. %s" $claim $full | quote }}
+        # Some storage, such as k3s's local-path, has no volume of its own and may report nothing above: it is a directory
+        # on the node's disk.
+        - alert: GatewayNodeDiskFillingUp
+          expr: |
+            min by (instance) (
+              node_filesystem_avail_bytes{mountpoint={{ $a.nodeMountpoint | quote }}, fstype!~"tmpfs|overlay"}
+                / node_filesystem_size_bytes{mountpoint={{ $a.nodeMountpoint | quote }}, fstype!~"tmpfs|overlay"}
+            ) < {{ $a.nodeFreeBelow }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A node's disk is filling up; the gateway's audit log may be on it"
+            description: {{ printf "Only {{ $value | humanizePercentage }} of the disk of {{ $labels.instance }} is free. %s" $full | quote }}
+{{- end }}

@@ -210,7 +210,7 @@ def written(make_client, tmp_path):
     """A log of 7 lines and its path."""
     c = make_client(cfg_with(tmp_path))
     for _ in range(3):
-        c.post(CHAT, json=chat())
+        c.post(CHAT, headers=H, json=chat(model="unknown"))
     f = next(tmp_path.glob("audit-*.jsonl"))
     assert len(f.read_text().splitlines()) == 7
     return f
@@ -230,7 +230,7 @@ def test_untouched_log_passes(written, tmp_path):
 
 
 TAMPER = {
-    "edit": (lambda x: x[:3] + [x[3].replace("missing_api_key", "invalid_api_key")] + x[4:], 4),
+    "edit": (lambda x: x[:3] + [x[3].replace("model_not_found", "invalid_api_key")] + x[4:], 4),
     "edit_and_rehash": (lambda x: x[:3] + [rehash(x[3], reason="other")] + x[4:], 5),
     "spacing": (lambda x: x[:3] + [x[3].replace(":", ": ", 1)] + x[4:], 4),
     "duplicate_key": (lambda x: x[:3] + ['{"decision":"allow",' + x[3][1:]] + x[4:], 4),

@@ -40,7 +40,7 @@ from .audit import unavailable as audit_unavailable
 from .config import McpMethod, Tenant, ToolRules
 from .errors import GatewayError, RpcError
 from .handlers import (_CLOSE_TIMEOUT_S, _HIDE_UPSTREAM_STATUS, _NO_RESPONSE, Gateway, _finish, _read_body,
-                       _RelayedResponse, _request_ids, errlog, unless_client_leaves)
+                       _RelayedResponse, _request_ids, audit_refusal, errlog, unless_client_leaves)
 from .mcp_tools import (ListCounts, OutcomeWatcher, Unreadable, decide, filter_list_events, filter_list_json,
                         log_fields)
 from .tracing import RequestTrace, upstream_failed
@@ -333,7 +333,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
             trace.close(up_span)
             raise
     except GatewayError as e:
-        audited = gw.audit.refused(e, fields)
+        audited = audit_refusal(gw, request, e, fields)
         fields.update(e.log_fields)
         fields.update(status=e.status, error=e.code, latency_ms=elapsed_ms(),
                       outcome="upstream_failed" if e.code in _UPSTREAM_ERRORS else "refused")

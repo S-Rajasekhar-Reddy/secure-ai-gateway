@@ -242,6 +242,9 @@ class AuditSettings(_Strict):
     checkpoint_otlp_endpoint: str | None = None
     # A checkpoint at the start, after every this many events, and at shutdown.
     checkpoint_every: int = Field(default=100, ge=1)
+    # Refusals without a tenant (a bad key) are recorded with a hash of the client's address, keyed with the secret in this
+    # env var (at least 16 characters). Not set = without it. See gateway/client_ref.py.
+    address_key_env: str = Field(default="AUDIT_ADDRESS_KEY", min_length=1)
 
     @field_validator("checkpoint_otlp_endpoint")
     @classmethod

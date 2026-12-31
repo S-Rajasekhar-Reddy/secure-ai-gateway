@@ -205,6 +205,18 @@ def _authorize_model(gw: Gateway, tenant: Tenant, body: dict) -> str:
     return model
 
 
+def audit_refusal(gw: Gateway, request: Request, e: GatewayError, fields: dict) -> bool:
+    """The audit event of a refusal; False if it couldn't be written. Repeated refusals of a caller without a tenant, or of
+    a tenant over its limit, are only counted: then `fields` says so and _record_end writes no event either."""
+    address = request.client.host if request.client else None
+    if "tenant" not in fields:
+        fields["client_address"] = address  # for the access log only: the audit log gets a keyed hash
+    if gw.audit.only_counted(e, fields, address):
+        fields["audit_counted"] = True
+        return True
+    return gw.audit.refused(e, fields, address)
+
+
 def _record_end(gw: Gateway, fields: dict, *, audited: bool = True, sent: bool = False) -> GatewayError | None:
     """The end of every request: its audit event and its access-log line. `audited` is False if an earlier
     audit event of this request couldn't be written.
@@ -223,7 +235,7 @@ def _record_end(gw: Gateway, fields: dict, *, audited: bool = True, sent: bool =
     replaceable = gw.audit.fail_closed and not sent
     if not audited and replaceable and fields.get("error") != "audit_unavailable":
         refuse()
-    if not gw.audit.completed(fields):
+    if not fields.get("audit_counted") and not gw.audit.completed(fields):
         audited = False
         if replaceable and fields.get("error") != "audit_unavailable":
             refuse()
@@ -480,7 +492,7 @@ async def list_models(request: Request) -> Response:
     try:
         tenant = gw.keys.authenticate(request.headers.get("authorization"))
     except GatewayError as e:
-        audited = gw.audit.refused(e, base)
+        audited = audit_refusal(gw, request, e, base)
         e = _record_end(gw, {**base, "status": e.status, "error": e.code}, audited=audited) or e
         return e.response(rid)
     data = [{"id": m, "object": "model", "owned_by": "gateway"} for m in tenant.models]
@@ -604,7 +616,7 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         if reserved and tenant is not None:
             await _settle(gw, trace, tenant.name, reserved, 0)  # nothing was generated
             fields["tokens_charged"] = 0
-        audited = gw.audit.refused(e, fields)
+        audited = audit_refusal(gw, request, e, fields)
         fields.update(e.log_fields)
         fields.update(status=e.status, error=e.code, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
         e = _finish(gw, trace, fields, audited=audited) or e

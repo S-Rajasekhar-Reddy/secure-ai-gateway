@@ -57,13 +57,14 @@ Design and threat model: [docs/design.md](docs/design.md).
 - **Audit log (tamper-evident, optional):** one line per decision (who was refused what and why, what inspection
   did) and per finished request, each chained to the one before by SHA-256. `scripts/verify_audit.py` names the
   first line that was edited, deleted or reordered. Checkpoints kept outside the gateway's reach also show
-  cut-off or rewritten logs. If an event can't be written, requests get `503` by default. Limits are listed
-  in the [design](docs/design.md).
+  cut-off or rewritten logs. If an event can't be written, requests get `503` by default. Floods of refusals (bad keys,
+  or a tenant over its limit) are counted once a minute instead of written one by one. Client addresses are only in it as a
+  keyed hash. Limits are listed in the [design](docs/design.md).
 - **MCP proxy (off unless configured):** `POST /mcp/<server>` in front of MCP servers, protocol revision
   2026-07-28 only. Same keys and requests-per-minute limit as chat. A tenant reaches only the servers and methods
   listed for it, and by default no tools. The version, method and tool name in the headers must
   match the body, and the headers sent on are rebuilt from it. Requests with an `Origin` that isn't listed are
-  refused first. Every refusal is in the audit log with its reason. The gateway's own errors are JSON-RPC errors with
+  refused first. Every refusal is in the audit log with its reason (repeated ones as a count). The gateway's own errors are JSON-RPC errors with
   the real HTTP status, so SDK clients can show them.
 - **MCP tool rules:** allow and deny lists per tenant and server (exact names or `prefix*`). Deny wins, and a tool no
   rule names is denied. `tools/list` shows a tenant only its own tools; calling another one gets a JSON-RPC error

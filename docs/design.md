@@ -128,7 +128,7 @@ the disconnect runs on.
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
-| Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Per-IP limits at the ingress; `on_write_error: open` | Open: ingress limits off by default, no rotation |
+| Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Repeated refusals are counted, not written one by one; alerts on free space; per-IP limits at the ingress; `on_write_error: open` | Phase 7. Open: no rotation; model lists with a valid key (G16) |
 | Denial of service | Uploads that never finish, or trickle in | One deadline for the whole body → 408, connection closed; answers sent before the end of the body close the connection too. Not covered: headers that never finish (needs a timeout at the ingress or proxy) | Phase 7 |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP permission policies per server, method and tool | v0.1 models; MCP servers, methods and tools built in Phase 6 |
@@ -425,7 +425,30 @@ results table.
   uninstall, and refuses more than one replica while the audit log is on), with an optional copy in the container log (`copy_to_log`). Off when no directory is set; on in
   values-local.
 - **Writes are synchronous with the decision.** Decision events are written before the request goes on, and a
-  refusal's events before the refusal is returned.
+  refusal's events before the refusal is returned, except for repeated refusals:
+- **Repeated refusals are counted (31 Dec, G08, G14, G15).** Before, each request with a bad key added two events (736 bytes in
+  the red-team case), and no limit applies to a caller without a tenant, so anybody could fill the volume; a full volume means
+  503 for everyone. Now the first refusal per client address and minute is written in full, before it is returned. The others
+  are answered as before but only counted. When the minute is over, or at shutdown before the last checkpoint, one
+  `refusals.repeated` event has their `count`, `reasons` (error codes), `paths` and `since`. This covers every refusal before a
+  tenant is known (no or a bad key, a bad `Origin`, an MCP request that isn't a POST) and a tenant's 429s, counted per
+  tenant. A 429 of a request in which inspection found something is still written in full. The access log
+  keeps a line per request, with `audit_counted: true` if it was only counted.
+  - 64 addresses are told apart per minute; all others share one count with `client_ref: others`. IPv6 clients count per /64.
+  - A count that can't be written is kept and tried again a minute later. A gateway that is killed loses up to a minute of
+    counts, but not the first refusals.
+- **Client addresses are only in the log as a keyed hash.** The audit log can't be edited, so an address would stay in it for
+  good. Refusals without a tenant have `client_ref`: the first 16 hex digits of an HMAC-SHA256 of the address (IPv6: its /64). The
+  key is in the env var `AUDIT_ADDRESS_KEY`; the chart generates it once and keeps it in a Secret. Without the
+  key, the hash can't be turned back by trying every address. The access log, which can be rotated and deleted, has the address
+  itself in `client_address`, for the same refusals only.
+  - **To check a suspect address:** `kubectl exec deploy/secure-ai-gateway -- python -m gateway.client_ref 203.0.113.7` prints
+    its hash; search the audit log for it. Nobody has to read the Secret for that.
+  - The address is that of the connection. `X-Forwarded-For` is ignored, because any caller can send it, so behind
+    an ingress or a NAT all clients share one address and one count.
+- **Alerts:** where the Prometheus Operator's API exists (or `audit.alerts.enabled=true`), the chart adds a `PrometheusRule` with
+  two alerts: less than 20% of the audit volume free, and less than 10% of a node's disk free. The second is there because
+  k3s's local-path volumes are directories on the node's disk; whether the kubelet reports usage for them is not checked yet.
 - **If an event can't be written** (`on_write_error: closed`, the default) the caller gets 503
   `audit_unavailable`, including in place of a non-streamed answer the model has already given. A stream has
   already been sent when its last event is written, so that one request gets through; the next ones are
@@ -445,9 +468,12 @@ results table.
   verifier fail, they can't make it pass). Earlier checkpoints can't be changed from the gateway.
 - Writes are not fsynced: they survive a gateway crash, but a machine crash can lose the last ones. After that, the
   verifier reports the lines a checkpoint proves are missing.
-- No rotation or retention. A request with a bad key adds two events (858 bytes measured on the laptop), so roughly 1.2 million of
-  them fill the chart's 1 GiB volume, and in `closed` mode a full volume means 503 for everyone. Per-IP limits at the
-  ingress slow this down; they are off by default.
+- No rotation or retention, and in `closed` mode a full volume means 503 for everyone. Counting repeated refusals slows a flood
+  down but doesn't stop the log growing: refusals from 500 addresses added 77,628 bytes in one window of a minute (G14), so
+  such a flood would need about 9 days without a break to fill the chart's 1 GiB volume. The alerts are there for this.
+- Not counted but written one by one: model lists with a valid key, which have no rate limit (G16), and a tenant's requests while
+  the rate limiter is down (503).
+- An unlucky caller behind the same address as a flood is only counted too; the access log has its requests.
 
 ### 3. MCP proxy with permission policies (built and deployed 30 Dec)
 
@@ -533,15 +559,14 @@ results table.
   `tools/list`, so filtering a streamed list is covered by unit tests only.
 
 **Known limits**
-- If the client leaves before the upstream has sent its response headers, the upstream call is not cancelled (as for chat).
 - No CORS support: a browser's preflight (`OPTIONS`) gets 405, so a web page can't use the proxy yet even from an
   allowed origin. The list only decides which requests with an `Origin` are not refused outright.
 - `server/discover` is passed on unfiltered: a server's `instructions` can mention tools the tenant can't use.
 - Rules match names only. A server that treats two names as one tool (say, ignoring case) could be reached around a
   deny rule under a broad allow; listing exact names avoids that.
 - Nothing limits how many streams a tenant holds open, which matters once `subscriptions/listen` is allowed for one.
-- Refused origins and non-POST requests need no key and add two audit events each, like requests with a bad key (see
-  the audit log's limits).
+- Refused origins and non-POST requests need no key. Repeated ones are counted like requests with a bad key (see "Repeated
+  refusals are counted").
 
 ### 4. Not in phase 6 (recorded so it isn't assumed)
 

@@ -46,7 +46,7 @@ redteam:  ## Attack the gateway's controls; rewrites redteam/results/scorecard.m
 	$(PY) -m pytest redteam -q --scorecard
 
 run:
-	GATEWAY_CONFIG=$${GATEWAY_CONFIG:-config/gateway.yaml} $(PY) -m uvicorn gateway.app:app --host 127.0.0.1 --port $${PORT:-8080}
+	GATEWAY_CONFIG=$${GATEWAY_CONFIG:-config/gateway.yaml} $(PY) -m uvicorn gateway.app:app --host 127.0.0.1 --port $${PORT:-8080} --no-proxy-headers
 
 key:
 	$(PY) -m gateway.keys new
@@ -62,6 +62,13 @@ chart-lint:  ## Lint and render the chart with the local values
 	helm template $(RELEASE) $(CHART) -n $(NAMESPACE) -f $(CHART)/values-local.yaml --set image.tag=lint >/dev/null
 	@helm template $(RELEASE) $(CHART) -f $(CHART)/values-local.yaml --set image.tag=lint --set replicaCount=2 2>&1 \
 	  | grep -q "not supported with config.audit.directory" || { echo "chart accepts 2 replicas with the audit log on"; exit 1; }
+	@# The alerts: not without the Prometheus Operator's API, there with it, and not if switched off.
+	@t() { helm template $(RELEASE) $(CHART) -f $(CHART)/values-local.yaml --set image.tag=lint "$$@" 2>&1; }; \
+	  api="--api-versions monitoring.coreos.com/v1"; \
+	  ! t | grep -q "kind: PrometheusRule" && t $$api | grep -q "kind: PrometheusRule" \
+	  && ! t $$api --set audit.alerts.enabled=false | grep -q "kind: PrometheusRule" \
+	  && t --set audit.alerts.enabled=true | grep -q "needs the Prometheus Operator" \
+	  || { echo "chart: wrong handling of audit.alerts.enabled"; exit 1; }
 	@echo "chart OK"
 
 deploy: chart-lint image-import  ## Build, import and install/upgrade the gateway on k3s

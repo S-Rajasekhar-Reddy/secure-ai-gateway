@@ -58,6 +58,8 @@ inspection:
 #   copy_to_log: false               # also print each event to the container log
 #   checkpoint_otlp_endpoint: http://otel-collector.monitoring.svc.cluster.local:4318   # base URL, no /v1/logs
 #   checkpoint_every: 100            # events between checkpoints
+#   address_key_env: AUDIT_ADDRESS_KEY   # env var with a secret (16+ characters) for the client-address hashes of refusals
+#                                    # without a tenant; not set = no hashes. Look an address up: python -m gateway.client_ref ADDRESS
 
 # MCP proxy (phase 6): POST /mcp/<server name>, MCP 2026-07-28 only. Clients use their gateway key. Not deployed yet.
 # mcp:

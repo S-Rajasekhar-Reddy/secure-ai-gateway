@@ -62,6 +62,13 @@ spec:
             - name: REDIS_URL
               value: "redis://:$(REDIS_PASSWORD)@{{ include "sag.redisName" . }}:6379/0"
             {{- end }}
+            {{- if .Values.config.audit.directory }}
+            - name: {{ .Values.config.audit.address_key_env | default "AUDIT_ADDRESS_KEY" }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sag.auditSecretName" . }}
+                  key: address-key
+            {{- end }}
             {{- range .Values.upstreamSecrets }}
             - name: {{ .env }}
               valueFrom:

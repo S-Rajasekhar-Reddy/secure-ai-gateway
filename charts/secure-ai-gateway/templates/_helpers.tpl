@@ -28,6 +28,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s-redis" (include "sag.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "sag.auditSecretName" -}}
+{{- printf "%s-audit" (include "sag.fullname" . | trunc 57 | trimSuffix "-") -}}
+{{- end -}}
+
 {{/* The gateway config (gateway.yaml). The chart owns rate_limit.backend: redis when the bundled
      Redis is enabled, memory otherwise. */}}
 {{- define "sag.config" -}}
