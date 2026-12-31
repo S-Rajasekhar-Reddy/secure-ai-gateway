@@ -887,7 +887,10 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
   - **Why size matters:** a value is held from the moment it can be recognised, so the holdback has to be longer than what comes before that moment. For a
     fine-grained GitHub token that is all 93 characters. The glued key is made up: an `sk-proj-` key right after a word, without a digit or a capital
     in its first 160 characters.
-  - **Recommendation (Sai decides; the default is unchanged): 128.** It halves the wait and still catches every real format the detectors know, with 35
+  - **Decision (Sai, 31 Dec): the default stays 256.** At 1 client the first text comes 837 ms later with 256, 402 ms with 128 and 185 ms with 64. 256 is the
+    only one of the three that blocks everything in D24: 64 lets a real kind of GitHub token through, 128 only the glued key. A tenant that wants
+    its streams sooner can set `inspection.stream_holdback_chars: 128` for itself.
+  - **What was recommended before the decision: 128.** It halves the wait and still catches every real format the detectors know, with 35
     characters to spare over the longest one. It gives up the glued key, and emails with more than 64 characters before the @, which the standard doesn't
     allow. 64 isn't an option, because it returns a real kind of token. A detector that needs more than 128 characters to recognise something would
     need a new look at this; D24 is the place to add its value.
@@ -948,6 +951,7 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 - Tag v1.0.0 as soon as phase 8 is done; 28 Feb was a deadline, not a launch date.
 - Posts: the phase 7 post on ~5 Jan as planned; the ship post 2-3 weeks later.
 - Phase 7 OSS contributions skipped (phase 6's two were done the same week).
+- Stream holdback: the default stays 256 characters; a tenant can set 128 for faster streams (section 1).
 
 ## Plan
 
@@ -963,7 +967,6 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 
 - Rate limiting when Redis is down: decided fail-closed (503) by default, `rate_limit.on_limiter_error: open` to switch. Alerting comes with the OpenTelemetry work.
 - Where redaction runs for streamed output: decided (20 Dec) a holdback window of `stream_holdback_chars`, built the same day; see the phase 5 design.
-- How long that window should be (measured in phase 8, 128 recommended, Sai decides): at 256 characters the first text of a stream comes about 0.9 s later with P1's model, and 1.1 s
-  with 32 clients. A shorter window shows text sooner, but lets through secrets that are split over its edge.
+- How long that window should be: decided (31 Dec) 256 characters, with 128 as an option per tenant; measured trade-off in the phase 8 design, section 1.
 - Scaling out with the audit log on (open): one worker is the ceiling (its CPU, not the audit log), and the chart allows one replica then, because one pod
   mounts the audit volume.
