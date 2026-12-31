@@ -5,7 +5,7 @@ image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of 
 output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 done 30 Dec: gateway
 tracing, the tamper-evident audit log and the MCP proxy with tool permission rules, built and deployed; all three
 done criteria pass on k3s. Phase 7 done 31 Dec: the red-team suite runs in CI, and the added latency is measured alone and with P1's vLLM.
-Phase 8 built 31 Dec: hardening, documentation, quickstart, demo script and version 1.0.0; still open are the tag, the video and the post.
+Phase 8 built 31 Dec: hardening, documentation, quickstart, demo script and version 1.0.0, tagged and released the same day. The demo video was dropped; the post is still open.
 Results of every phase: [history.md](history.md). The red-team suite has 103 pass/fail cases: 90 blocked, 13 known gaps.
 
 ## Problem
@@ -856,14 +856,15 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 
    Phase-by-phase history moves to `docs/history.md`. A clean-clone run of the quickstart, by Claude Code in a fresh
    container, is the test.
-3. **A short demo video** (3–4 min) shows:
+3. **Dropped by Sai on 31 Dec: not pursued.** `docs/demo.md` and `make demo-k3s` stay, as a scripted walk-through that anyone can run. The criterion
+   was: a short demo video (3–4 min) shows:
    - a secret blocked;
    - personal data redacted in a stream;
    - an MCP tool refused for one team and allowed for another;
    - the audit log catching an edit;
    - one trace in Grafana.
 
-   Sai records it from a script, with the commands ready to paste. It's linked from the README and the release.
+   Recorded from a script, with the commands ready to paste, and linked from the README and the release.
 4. **The ship post is published** with Sai's OK. It covers the whole project, not one more phase.
 
 ### 1. Hardening before the tag (session 1)
@@ -934,11 +935,11 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
   - how to check an IP against the audit log;
   - how to verify the audit log.
 - **CHANGELOG.md** (phases 4–8) and release notes for v1.0.0.
-- **Demo script:** `docs/demo.md`, with shot list, commands and expected output.
+- **Demo script:** `docs/demo.md`, with the scenes, commands and expected output.
   - *As built:* also `make demo-k3s`, which shows caption, command and output of each scene on the live cluster and checks every result.
 - **Clean-clone test:** the README's quickstart in a fresh `python:3.12` container, from a clone without anything else.
 - **Tag `v1.0.0`:** Sai tags and pushes it, on the commit that sets the version. The k3s checks run on the image of that commit, so their result is in the
-  session's handoff, not in the repo. The video is linked from the README and the release after the tag. The project chat writes the release notes, and the GitHub release is created
+  session's handoff, not in the repo. The project chat writes the release notes, and the GitHub release is created
   with Sai's OK.
 
 ### 3. Not in v1.0 (listed in the README as next steps)
@@ -951,11 +952,11 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 1. **Hardening** (about 3 h): holdback measurement + decision, trusted-proxy chart value, base digest + lock refresh,
    CVE scan, the exporter-retry leftover. Deploy and run every k3s check.
 2. **Ship** (about 3 h): README rewrite, history and deploy docs, CHANGELOG, demo script, clean-clone quickstart test.
-   Sai records the video, tags v1.0.0, and creates the release with his OK.
-3. **Post** (in the project chat): the ship post, after the video is up.
+   Sai tags v1.0.0; the release is created with his OK.
+3. **Post** (in the project chat): the ship post.
 
 ### 5. Decisions (Sai, 31 Dec)
-- Demo video: terminal + Grafana with captions, no voice.
+- Demo video: dropped, not pursued (it was planned as terminal + Grafana with captions, no voice). The scripted walk-through stays.
 - Tag v1.0.0 as soon as phase 8 is done; 28 Feb was a deadline, not a launch date.
 - Posts: the phase 7 post on ~5 Jan as planned; the ship post 2-3 weeks later.
 - Phase 7 OSS contributions skipped (phase 6's two were done the same week).
@@ -969,7 +970,7 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 | 5 (21 Dec) | PII redaction and prompt-injection detection | Measured detection and false-positive rates on a labelled test set |
 | 6 (4 Jan) | OpenTelemetry traces + audit log; MCP tool permission policies | One request is a single trace in Tempo, gateway steps plus vLLM's span; a denied MCP `tools/call` is refused and in the audit log with tenant, server, tool and reason; `scripts/verify_audit.py` passes on an untouched log and names the first bad line of an edited, deleted or reordered one |
 | 7 (25 Jan; built 31 Dec) | Red-team suite and latency overhead | (1) CI runs `make test`, `make lock-check` and `make redteam` on every push and PR and is green on `main`; at least 60 pass/fail attack cases, each blocked or a strict-xfail known gap listed in the README. (2) README gives p50/p99 added latency, gateway-only (1, 8, 32 and 64 concurrent) and end to end against P1's vLLM per inspection setting: median of 3 runs with the spread, TTFT separate, every number from a raw result file in the repo |
-| 8 (8 Feb; started 31 Dec) | Ship: write-up, demo video, post | (1) v1.0.0 is tagged and released on GitHub with release notes (what's in it, the known gaps, the measured numbers, each linked to its results file); CI is green on the tagged commit, and the image built from the tag passes every k3s check. (2) Someone new can run it from the README alone; the test is a clean-clone run of the quickstart in a fresh container. (3) A demo video of 3 to 4 minutes, linked from the README and the release. (4) The ship post is published with Sai's OK |
+| 8 (8 Feb; started 31 Dec) | Ship: write-up, post | (1) v1.0.0 is tagged and released on GitHub with release notes (what's in it, the known gaps, the measured numbers, each linked to its results file); CI is green on the tagged commit, and the image built from the tag passes every k3s check. (2) Someone new can run it from the README alone; the test is a clean-clone run of the quickstart in a fresh container. (3) Dropped by Sai on 31 Dec, not pursued: a demo video; `make demo-k3s` stays as a scripted walk-through. (4) The ship post is published with Sai's OK |
 
 ## Open questions
 

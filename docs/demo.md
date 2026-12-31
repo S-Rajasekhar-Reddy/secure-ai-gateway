@@ -1,21 +1,21 @@
 # The demo: five scenes, 3 to 4 minutes
 
-A script for a screen recording with captions and no voice. `make demo-k3s` prints each caption and command, waits for Enter, and shows the
+A scripted walk-through that anyone with the cluster can run. `make demo-k3s` prints each caption and command, waits for Enter, and shows the
 real output of the live cluster. It checks every result and stops if one isn't as announced.
 
-## Before recording
+## Before you start
 
 1. The gateway, vLLM, `make observability-up` and `make mcp-demo-deploy` are running ([deployment guide](deploy.md)).
 2. `DEMO_AUTO=1 make demo-k3s` runs all scenes without waiting. It ends with `ALL SCENES AS ANNOUNCED` and warms up the model.
-3. Terminal: about 120 columns, a large font, dark background.
-4. For scene 5, sign in to Grafana before you record: `kubectl -n monitoring port-forward svc/kps-grafana 13000:80`, open
+3. Terminal: about 120 columns wide.
+4. For scene 5, sign in to Grafana first: `kubectl -n monitoring port-forward svc/kps-grafana 13000:80`, open
    http://localhost:13000, sign in, then stop the port-forward (the script starts its own on the same port).
 
-Enter runs the command on the screen; Enter again goes on. `SCENE=3 make demo-k3s` repeats one scene, to record it again.
+Enter runs the command on the screen; Enter again goes on. `SCENE=3 make demo-k3s` runs one scene only.
 
 The two teams are the tenants `demo` (Team A) and `mcpcheck` (Team B) of `values-local.yaml`. Their keys are public and only work on this cluster.
 
-## Shot list
+## The scenes
 
 `chat` and `call_tool` are short names for `curl` commands, defined at the top of [k3s-demo.sh](../scripts/k3s-demo.sh). Ids, times and
 counts differ from run to run.
@@ -73,4 +73,4 @@ gateway.request                 265.2 ms   secure-ai-gateway
   settle                          0.4 ms   secure-ai-gateway
 ```
 
-The link works until the last Enter, because the script holds the connection to Grafana. End on the trace view for a few seconds.
+The link works until the last Enter, because the script holds the connection to Grafana.

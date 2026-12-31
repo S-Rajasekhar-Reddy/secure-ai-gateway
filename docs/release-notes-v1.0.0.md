@@ -5,7 +5,7 @@ OpenAI API, and adds API keys, limits, content checks, tool rules and an audit l
 
 Try it without a GPU or a cluster: [quickstart](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/README.md#quickstart).
 
-*The demo video will be linked here after the release. Until then: [the demo's five scenes](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/docs/demo.md).*
+See it work on a cluster: [a scripted walk-through](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/docs/demo.md) in five scenes.
 
 ## What's in it
 
@@ -30,7 +30,7 @@ All on one laptop (AMD Ryzen 9 9955HX3D, RTX 5080 Laptop GPU with 16 GB, WSL2), 
 | Secrets and personal data | 98.0% precision, 96.2% recall on 3,160 synthetic samples | [eval](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/evals/results/pii.md) |
 | Prompt injection | 28.3% recall (17 of 60), no false positives (0 of 56) on a public test set | [eval](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/evals/results/injection.md) |
 | Added time, fake model | 4.9 ms with 1 client, 5.6 ms with 8 (median, everything on) | [102 runs](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/bench/results/phase7/overhead/summary.md) |
-| Most one gateway answered | 347 requests per second at 64 clients (fake model, everything on); its one process is full | [102 runs](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/bench/results/phase7/overhead/summary.md) |
+| Throughput ceiling of one gateway process | 347 requests per second at 64 clients (fake model, everything on); its one process is full | [102 runs](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/bench/results/phase7/overhead/summary.md) |
 | Added time, vLLM | Total time: can't be told from vLLM's own variation. First text of a stream: 873 ms later with 1 client | [63 runs](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/bench/results/phase7/e2e/summary.md) |
 | Stream holdback | First text 185, 402 and 837 ms later with 64, 128 and 256 characters (1 client). Default 256; can be set per team | [24 runs](https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway/blob/v1.0.0/bench/results/phase8/holdback/summary.md) |
 

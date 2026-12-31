@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The demo of docs/demo.md, on the deployed gateway: five scenes, each with a caption, the command and its real output.
 #   make demo-k3s               # Enter runs the command shown, Enter again goes on
-#   SCENE=3 make demo-k3s       # one scene only, to record it again
+#   SCENE=3 make demo-k3s       # one scene only
 #   DEMO_AUTO=1 make demo-k3s   # without waiting, as a check
 # Every scene checks its own result and the script stops at the first one that isn't as announced.
 # Needs values-local.yaml's public tenants, `make observability-up` and `make mcp-demo-deploy`. In the cluster it only sends requests and
