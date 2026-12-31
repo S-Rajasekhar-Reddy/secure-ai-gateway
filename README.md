@@ -41,7 +41,7 @@ same way in, but have rules about which team may use which tool instead of a con
 
 ## Quickstart
 
-You need git, make, curl and Python 3.12. This runs the gateway in front of a fake model that knows two answers.
+You need git, make, curl and Python 3.12 (on Ubuntu also the package `python3-venv`). This runs the gateway in front of a fake model that knows two answers.
 
 ```bash
 git clone https://github.com/S-Rajasekhar-Reddy/secure-ai-gateway && cd secure-ai-gateway

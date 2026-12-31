@@ -4,8 +4,9 @@ Status: 31 Dec 2026. Phase 4 built: auth, routing, proxy; rate limits in memory 
 image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of requests and of model
 output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 done 30 Dec: gateway
 tracing, the tamper-evident audit log and the MCP proxy with tool permission rules, built and deployed; all three
-done criteria pass on k3s (results in the README). Phase 7 built 31 Dec: the red-team suite (101 pass/fail cases: 88 blocked,
-13 known gaps) runs in CI, and the added latency is measured alone and with P1's vLLM (results in the README). Phase 8 started 31 Dec.
+done criteria pass on k3s. Phase 7 done 31 Dec: the red-team suite runs in CI, and the added latency is measured alone and with P1's vLLM.
+Phase 8 built 31 Dec: hardening, documentation, quickstart, demo script and version 1.0.0; still open are the tag, the video and the post.
+Results of every phase: [history.md](history.md). The red-team suite has 103 pass/fail cases: 90 blocked, 13 known gaps.
 
 ## Problem
 
@@ -628,7 +629,7 @@ leaves mid-stream already stops the model (measured over real sockets on 30 Dec)
    rates instead and isn't counted. Every pass/fail case is either
    **blocked**, meaning it passes, or a **known gap**: marked xfail with a reason, and listed in the README. A known gap
    that starts passing fails the run (strict xfail), so the list can't go stale. The workflow is green on `main`.
-2. **Latency overhead published.** The README gives p50 and p99 for:
+2. **Latency overhead published.** The README (since phase 8: [history.md](history.md#phase-7-results-dec-2026)) gives p50 and p99 for:
    - **(a) gateway-only cost** against a fixed-delay fake upstream, at 1, 8, 32 and 64 concurrent requests;
    - **(b) end to end** against P1's vLLM on k3s, direct vs through the gateway, for each inspection setting: off,
      input only, input and output, and streaming with holdback.
@@ -917,10 +918,14 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
     itself is unchanged, because there the thread ends with the process.
 
 ### 2. Ship (session 2)
+**Built 31 Dec** as planned; the differences are marked *as built*.
+
 - **README rewrite** for a newcomer (criterion 2), and `docs/history.md` for the phase-by-phase results, which are
   moved, not deleted.
 - **`make quickstart`:** runs the gateway locally against the bench's fake upstream, with a demo key, so the quickstart
   needs no GPU or cluster. It reuses the fake from `scripts/bench_overhead.py`, with no new dependencies.
+  - *As built:* the bench's text has nothing in it to redact, so `scripts/quickstart_upstream.py` wraps the bench's fake with two answers of its own.
+    A test runs the README's commands. The feature list and the file map moved to `docs/features.md`, because they aren't history.
 - **`docs/deploy.md`:**
   - k3s with P1;
   - what each chart value does;
@@ -930,7 +935,10 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
   - how to verify the audit log.
 - **CHANGELOG.md** (phases 4–8) and release notes for v1.0.0.
 - **Demo script:** `docs/demo.md`, with shot list, commands and expected output.
-- **Tag `v1.0.0`:** Sai tags and pushes it. The project chat writes the release notes, and the GitHub release is created
+  - *As built:* also `make demo-k3s`, which shows caption, command and output of each scene on the live cluster and checks every result.
+- **Clean-clone test:** the README's quickstart in a fresh `python:3.12` container, from a clone without anything else.
+- **Tag `v1.0.0`:** Sai tags and pushes it, on the commit that sets the version. The k3s checks run on the image of that commit, so their result is in the
+  session's handoff, not in the repo. The video is linked from the README and the release after the tag. The project chat writes the release notes, and the GitHub release is created
   with Sai's OK.
 
 ### 3. Not in v1.0 (listed in the README as next steps)
