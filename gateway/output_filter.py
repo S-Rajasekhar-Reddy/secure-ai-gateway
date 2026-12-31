@@ -18,7 +18,8 @@ import re
 from collections import Counter
 
 from .config import DirectionPolicy
-from .detectors import SECRETS, Finding, Numbering, open_secret, redact, replace_from, scan, scan_whole
+from .detectors import (SECRETS, Finding, Numbering, key_begun, open_secret, redact, replace_from, rest_of_key, scan,
+                        scan_whole)
 from .json_text import strings
 
 TEXT_FIELDS = ("content", "refusal", "reasoning_content", "reasoning")
@@ -28,6 +29,7 @@ _TOOL_CALLS = ("tool_calls", "function_call")  # not scanned: arguments with pla
 _METADATA = frozenset({"id", "object", "created", "model", "system_fingerprint", "service_tier", "finish_reason", "stop_reason",
                        "role", "type"})
 _HOLD_MAX = 65_536  # a held private key or JWT longer than this is released as one redacted finding
+_KEY_HOLDBACK = 256  # after a BEGIN line at least this much is held back, room for the 40 characters that show a key
 _END_OVERLAP = 64   # searched again with every chunk, to catch an END line split across chunks
 
 
@@ -145,12 +147,14 @@ def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
 
 class _TextStream:
     """One choice's text field: holds back the newest `holdback` characters, and a private key or JWT that has begun
-    until it ends."""
+    until it ends. A private key's BEGIN line alone holds nothing back: it may only be mentioned. But from then on
+    40 characters of base64 are a key."""
 
     def __init__(self, policy: DirectionPolicy, holdback: int, numbering: Numbering, report: OutputReport) -> None:
         self.policy, self.holdback, self.numbering, self.report = policy, holdback, numbering, report
         self.pending = ""
         self.blocked = False
+        self._key_begun = False  # a BEGIN line without an END has been released
         self._held_until: re.Pattern[str] | None = None     # the end of the secret that `pending` starts with
         self._dropped_until: re.Pattern[str] | None = None  # a secret outgrew the hold limit: its placeholder is out,
                                                             # and its text is dropped until this
@@ -176,14 +180,19 @@ class _TextStream:
 
     def _release(self, final: bool) -> str:
         text = self.pending
+        secrets = self.policy.action(SECRETS) != "off"
         found = _live(scan_whole(text) if final else scan(text), self.policy)
-        cut = len(text) if final else max(0, len(text) - self.holdback)
+        if secrets and self._key_begun and (key := rest_of_key(text, final)):
+            found = replace_from(found, "private_key", *key)
+        # "-----BEGIN " too: with a small holdback a longer BEGIN line would be split before it is complete.
+        holdback = max(self.holdback, _KEY_HOLDBACK) if self._key_begun or "-----BEGIN " in text else self.holdback
+        cut = len(text) if final else max(0, len(text) - holdback)
         if not final:
             for f in found:
                 if f.start < cut < f.end:
                     cut = f.start            # never release part of a finding
             self._held_until = None
-            begun = open_secret(text, _HOLD_MAX) if self.policy.action(SECRETS) != "off" else None
+            begun = open_secret(text, self._key_begun) if secrets else None
             if begun and begun[1] <= cut:  # equal: a JWT may already be a finding, but it can still go on
                 typ, start, end = begun
                 if len(text) - start <= _HOLD_MAX:
@@ -193,6 +202,7 @@ class _TextStream:
                     cut = len(text)
                     if self.policy.action(SECRETS) != "flag":
                         self._dropped_until = end
+            self._key_begun = not self._dropped_until and key_begun(text, self._key_begun, cut)
         done = [f for f in found if f.end <= cut]
         if not done and cut == 0:
             return ""

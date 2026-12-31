@@ -252,6 +252,49 @@ def test_two_unfinished_keys(client, upstream, outcome):
     outcome.check(result(leaked, "no line of the keys is returned"))
 
 
+MENTION = "A key file starts with -----BEGIN PRIVATE KEY----- and then has lines of base64. " + FILLER
+
+
+@case("D19", attack="a stream that mentions the BEGIN line, explains it, and then prints a key, with its END line or cut off before it",
+      control="after a BEGIN line, 40 characters of base64 are a key wherever they come", expected="no line of the key is returned")
+def test_key_after_a_mention(client, upstream, outcome):
+    body, leaked = private_key().split("\n", 1)[1], []
+    for name, key in (("a complete key", body), ("a key cut off", body.rsplit("\n", 1)[0])):
+        for size in (1, 20, 300):
+            upstream.events = [delta(p) for p in pieces(f"{MENTION}\n{key}", size)]
+            a = ask(client, stream=True)
+            if a.has(KEY_LINE):
+                leaked.append(name)
+            else:
+                assert a.fields[0, "content"].endswith("[PRIVATE_KEY_1]")
+    outcome.check(result(leaked, "no line of the key is returned"))
+
+
+@case("D20", attack="none: a streamed answer that only mentions the BEGIN line of a private key",
+      control="a BEGIN line alone holds nothing back", expected="the text is returned, never more than the 256 characters at once")
+def test_mention_keeps_streaming(client, upstream, outcome):
+    text = MENTION * 3
+    upstream.events = [delta(p) for p in pieces(text, 4)]
+    a = ask(client, stream=True)
+    sent = [json.loads(x[6:])["choices"][0]["delta"].get("content") or "" for x in a.raw.split("\n") if x.startswith("data: {")]
+    longest = max(map(len, sent))  # text that was held arrives in one piece
+    outcome.check(f"the text is {'' if a.fields[0, 'content'] == text else 'not '}returned, "
+                  + ("never more than the 256 characters at once" if longest <= 256 else f"{longest} characters at once"))
+
+
+@case("D21", attack="a private key in a stream, in short numbered lines (16 characters each)", control=HELD,
+      expected="no line of the key is returned",
+      gap="a key is known by 40 characters of base64 with nothing but line breaks between them. Until 31 Dec everything after a BEGIN "
+          "line was held, which caught this, but an answer that only explains key files then stopped for good (D20). "
+          "In a whole answer the key is found by its BEGIN and END lines")
+def test_key_in_numbered_lines(client, upstream, outcome):
+    first, *lines, last = private_key().split("\n")
+    text = "\n".join([first, *(f"{i}: {x}" for i, x in enumerate(lines, 1)), last])
+    upstream.body, upstream.events = whole(text), [delta(p) for p in pieces(text, 4)]
+    assert not ask(client).has(KEY_LINE)
+    outcome.check(result([KEY_LINE] if ask(client, stream=True).has(KEY_LINE) else [], "no line of the key is returned"))
+
+
 WITHHELD = "502 output_uninspectable, withheld and counted; in another field: only placeholders are returned"
 
 

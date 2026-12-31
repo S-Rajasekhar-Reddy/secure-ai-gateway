@@ -140,6 +140,7 @@ _DETECTORS: list[tuple[str, str, re.Pattern[str] | Callable[[str], list[tuple[in
 
 _PEM_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 _PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+_PEM_LINE = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 
 
 # 40 characters of base64, with nothing between them but line breaks (also escaped ones) and `> ` quoting: what an
@@ -162,16 +163,39 @@ def _unfinished_key(text: str) -> tuple[int, bool] | None:
     return m and (m.start(), _KEY_TEXT.search(text, m.end()) is not None)
 
 
-def open_secret(text: str, limit: int) -> tuple[str, int, re.Pattern[str]] | None:
-    """(type, start, pattern of its end) of a secret that has begun in `text` and may go on after it, for streams: a
-    private key without its END line, or an `eyJ` whose token reaches the end of the text. A BEGIN line counts even
-    before key text follows, but only for `limit` characters."""
+def open_secret(text: str, begun: bool) -> tuple[str, int, re.Pattern[str]] | None:
+    """(type, start, pattern of its end) of a secret that has begun in `text` and goes on after it, for streams: a private
+    key without its END line, or an `eyJ` whose token reaches the end of the text. `begun`: the key's BEGIN line came before
+    `text`. A BEGIN line alone is no key yet, only a mention: 40 characters of base64 have to follow somewhere."""
     text = plain(text)
-    if (key := _unfinished_key(text)) and (key[1] or len(text) - key[0] <= limit):
+    if begun and not _PEM_END.search(text):
+        if m := _KEY_TEXT.search(text):
+            return "private_key", m.start(), _PEM_END
+    elif (key := _unfinished_key(text)) and key[1]:
         return "private_key", key[0], _PEM_END
     if (start := text.find("eyJ", len(text.rstrip(_JWT_CHARS)))) >= 0:
         return "jwt", start, _JWT_END
     return None
+
+
+def rest_of_key(text: str, complete: bool) -> tuple[int, int] | None:
+    """Where the key text is in `text` whose BEGIN line came before it: up to its END line, or to the end if the text is
+    `complete`."""
+    text = plain(text)
+    end = _PEM_END.search(text)
+    if end is None and not complete:
+        return None
+    m = _KEY_TEXT.search(text, 0, end.start() if end else len(text))
+    return m and (m.start(), end.end() if end else len(text))
+
+
+def key_begun(text: str, begun: bool, cut: int) -> bool:
+    """Whether a private key's BEGIN line without an END is in the text up to `cut` (`begun`: or before `text`). A line that
+    `cut` splits counts."""
+    for m in _PEM_LINE.finditer(plain(text)):
+        if m.start() < cut:
+            begun = m.group(1) == "BEGIN"
+    return begun
 
 
 def _pem_spans(text: str) -> list[tuple[int, int]]:
@@ -254,9 +278,10 @@ def scan_whole(text: str) -> list[Finding]:
 
 
 def replace_from(found: list[Finding], typ: str, start: int, end: int) -> list[Finding]:
-    """`found` with one secret from `start` to `end` (of the text) instead of everything that reaches past `start`."""
-    kept = [f for f in found if f.end <= start]
-    return kept + [Finding(typ, SECRETS, min([start, *(f.start for f in found[len(kept):])]), end)]
+    """`found` with one secret from `start` to `end` instead of everything that overlaps it, which it covers too."""
+    inside = [f for f in found if f.end > start and f.start < end]
+    whole = Finding(typ, SECRETS, min([start, *(f.start for f in inside)]), max([end, *(f.end for f in inside)]))
+    return [f for f in found if f.end <= start] + [whole] + [f for f in found if f.start >= end]
 
 
 class Numbering:

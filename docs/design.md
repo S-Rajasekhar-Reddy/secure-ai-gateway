@@ -226,10 +226,15 @@ injection, with numbers for how well each detector works.
   `output_answers_withheld: 1` in the audit record. The usage in the body is charged if it can be read, else the estimate.
 - Output, streamed: per choice and per text field, text is released only once it is `stream_holdback_chars`
   (default 256) characters behind the newest text, and never in the middle of a finding, so a value split
-  across chunks is still caught. Once a private-key `BEGIN` appears, text is held until its `END` (up to
-  64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). A JWT is held the
-  same way, from `eyJ` to its last character. A key cut off
-  by `max_tokens` (no `END`) is still redacted. An SSE event too large to parse is dropped, not passed on; so is one that
+  across chunks is still caught. A private key is held until its `END` line (up to
+  64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). It is recognised by its `BEGIN`
+  line and 40 characters of base64 anywhere after it, before an `END` line; line breaks may come in between. A JWT is held the
+  same way, from `eyJ` to its last character. A key cut off by `max_tokens` (no `END`) is still redacted.
+  **A `BEGIN` line alone holds nothing back (since 31 Dec, D20).** Before, everything after it waited for an `END`
+  line, so an answer that explains key files stopped there. On the laptop, with a fake model that sends 100
+  pieces of 4 characters a second, the longest wait in such an answer of 1,450 characters was 3.08 s and is now 0.01 s; the first
+  text comes after 0.71 s in both cases. The price (D21, a known gap): a key whose lines have fewer than 40 characters
+  and something else between them, such as line numbers, gets out in a stream. An SSE event too large to parse is dropped, not passed on; so is one that
   isn't JSON, has another shape or has text but no `choices`, and the number of those is in the request's audit record (`output_events_dropped`).
   Cost: the first ~256 characters of every streamed answer arrive together instead of token by token;
   short answers arrive at the end. Measured in phase 7.

@@ -188,13 +188,72 @@ def test_mentioned_begin_line_passes_in_an_answer(size):
     assert not inspect_response(body, REDACT).counts and body["choices"][0]["message"]["content"] == MENTION
 
 
-def test_mentioned_begin_line_is_held_only_up_to_the_limit(monkeypatch):
-    monkeypatch.setattr(output_filter, "_HOLD_MAX", 200)
-    f = StreamFilter(REDACT, 64)
-    first = f.process(chunks(MENTION[:220], 220, finish=False, done=False))
-    assert text_of([first[6:-2].decode()]) == MENTION[:23]     # held from the BEGIN line on
-    second = f.process(chunks(MENTION[220:300], 80, finish=False, done=False))
-    assert text_of([second[6:-2].decode()]) == MENTION[23:300 - 64]
+def released(text, size, holdback=256):
+    """How much is out after each chunk of `text`."""
+    f, out, after = StreamFilter(REDACT, holdback), "", []
+    for i in range(0, len(text), size):
+        raw = f.process(chunks(text[i:i + size], size, finish=False, done=False))
+        out += text_of([e[6:].decode() for e in raw.split(b"\n\n") if e])
+        after.append(len(out))
+    assert text.startswith(out)
+    return after
+
+
+@pytest.mark.parametrize("holdback", [32, 256, 1000])
+def test_a_mentioned_begin_line_delays_the_text_no_more_than_the_holdback(holdback):
+    text = MENTION * 3
+    after = released(text, 8, holdback)
+    assert max(min(len(text), (i + 1) * 8) - n for i, n in enumerate(after)) == max(holdback, 256)
+
+
+KEY_LINES = "\n".join(["MIIEow" * 10] * 12)
+END = "-----END PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 5000])
+@pytest.mark.parametrize("holdback", [32, 256])
+@pytest.mark.parametrize("kind", ["", "RSA ", "OPENSSH ", "ENCRYPTED "])
+def test_a_key_long_after_the_mention_is_redacted(size, holdback, kind):
+    said = MENTION.replace("BEGIN ", "BEGIN " + kind) + "For example:\n"
+    for end, rest in ((END, " and mail a@b.io"), ("", "")):  # complete, or cut off
+        events, f, _ = run(chunks(said + KEY_LINES + "\n" + end + rest, size), holdback=holdback)
+        text = text_of(events)
+        assert "MIIEow" not in text and "PRIVATE_KEY_1" in text and f.report.counts["private_key"] == 1
+        assert text.endswith("[PRIVATE_KEY_1]" + rest.replace("a@b.io", "[EMAIL_1]"))
+        if size < 100:
+            assert text.startswith(said)  # released before the key came
+
+
+@pytest.mark.parametrize("size", [1, 7, 64])
+def test_an_answer_that_explains_both_lines_passes(size):
+    text = f"{MENTION} It ends with {END}. A commit has 40 characters: {'0123456789' * 4}, which is no key. " + "More. " * 50
+    events, f, _ = run(chunks(text, size))
+    assert text_of(events) == text and not f.report.counts  # the END line closes the mention
+
+
+@pytest.mark.parametrize("size", [1, 7, 64])
+def test_a_second_key_after_an_end_line_is_redacted(size):
+    text = f"{MENTION} {END} {MENTION} {PEM} and {MENTION}{KEY_LINES}"
+    events, f, _ = run(chunks(text, size))
+    assert "MIIEow" not in text_of(events) and f.report.counts == {"private_key": 2}
+
+
+def test_a_long_key_after_a_mention_is_dropped_past_the_limit(monkeypatch):
+    monkeypatch.setattr(output_filter, "_HOLD_MAX", 2_000)
+    events, f, raw = run(chunks(MENTION + "\n" + "A" * 6000 + "\n" + END + f" then a@b.io, {'b' * 45}", 4))
+    assert text_of(events) == MENTION + "\n[PRIVATE_KEY_1] then [EMAIL_1], " + "b" * 45 and b"AAAA" not in raw
+
+
+@pytest.mark.parametrize("text", [MENTION + "More words, in one line. " * 4000, MENTION + "a\n" * 50_000, "-----BEGIN PRIVATE KEY----- x " * 3500])
+def test_text_after_a_mention_is_cheap(text):
+    text = text[:100_000]
+    t = time.perf_counter()
+    run(chunks(text, 40, finish=False), holdback=256)
+    alone = time.perf_counter() - t
+    t = time.perf_counter()
+    run(chunks("Some words, in one line. " * 4000, 40, finish=False), holdback=256)
+    print(f"{alone:.2f} s, plain text {time.perf_counter() - t:.2f} s")
+    assert alone < 1.5  # 2,500 chunks, 0.6 ms each
 
 
 @pytest.mark.parametrize("size", [1, 16, 5000])
