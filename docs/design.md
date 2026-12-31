@@ -193,21 +193,26 @@ injection, with numbers for how well each detector works.
   refused with 400 `unsupported_content_part`, which names the type, unless input inspection is off for the tenant.
   The text parts of one message are scanned one by one and then as one text.
 - Output, non-streamed: the whole body is read (up to 1 MiB), scanned and re-serialized before it is returned.
-  A body that is too large or isn't JSON can't be inspected, so the gateway fails closed: 502
-  `output_uninspectable`, tokens charged at the estimate.
+  A body that is too large, isn't JSON or doesn't have the shape of a completion can't be inspected, so the gateway fails
+  closed: 502 `output_uninspectable`, with the reason in `detail` (`too_large`, `not_json`, `unexpected_shape`) and
+  `output_answers_withheld: 1` in the audit record. The usage in the body is charged if it can be read, else the estimate.
 - Output, streamed: per choice and per text field, text is released only once it is `stream_holdback_chars`
   (default 256) characters behind the newest text, and never in the middle of a finding, so a value split
   across chunks is still caught. Once a private-key `BEGIN` appears, text is held until its `END` (up to
   64 KiB; past that a placeholder goes out and the rest of the key is dropped as it arrives). A JWT is held the
   same way, from `eyJ` to its last character. A key cut off
   by `max_tokens` (no `END`) is still redacted. An SSE event too large to parse is dropped, not passed on; so is one that
-  isn't JSON or has another shape, and the number of those is in the request's audit record (`output_events_dropped`).
+  isn't JSON, has another shape or has text but no `choices`, and the number of those is in the request's audit record (`output_events_dropped`).
   Cost: the first ~256 characters of every streamed answer arrive together instead of token by token;
   short answers arrive at the end. Measured in phase 7.
-- Output fields scanned: chat `content`, `reasoning_content` / `reasoning` (Qwen3 and other thinking
-  models put their reasoning there), completion `text`. Tool-call arguments: not yet (known gap).
-- `logprobs` / `top_logprobs` are refused (400 `logprobs_not_supported`) while output inspection is on for
-  the key: they list every generated token, which would carry the text that inspection redacts.
+- Output fields scanned: chat `content`, `refusal`, `reasoning_content` / `reasoning` (Qwen3 and other thinking
+  models put their reasoning there), completion `text`. Since 31 Dec every other string too, field names included, whole and
+  on its own (in a stream: per event). In ids and other metadata of the server only secrets are looked for: 0.17% of random
+  UUIDs have a phone or card number in them (measured on 200,000). Tool-call arguments: not yet (known gap).
+- `logprobs` / `top_logprobs` / `prompt_logprobs` are refused (400 `logprobs_not_supported`) while output inspection is on for
+  the key: they list every generated token, which would carry the text that inspection redacts. So are vLLM's
+  `return_token_ids` and `return_tokens_as_token_ids` (400 `token_ids_not_supported`): whoever has the model's tokenizer can
+  turn token ids into the text (seen in vLLM 0.33.0's source, not run).
 
 **Actions**, per tenant and per category: `redact` (replace with a numbered placeholder such as `[EMAIL_1]`;
 the same value gets the same placeholder within a request), `block` (input: 400 `content_blocked` naming the

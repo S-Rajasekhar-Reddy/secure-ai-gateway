@@ -39,7 +39,7 @@ from .auth import KeyStore
 from .config import GatewayConfig, McpServer, Route, Tenant, Upstream
 from .errors import GatewayError
 from .inspection import inspect_input
-from .output_filter import StreamFilter, inspect_response
+from .output_filter import StreamFilter, Unreadable, inspect_response
 from .ratelimit import Backend, MemoryBackend, RateLimiter, redis_backend_from_config
 from .tracing import RequestTrace, Tracing, add_finding_events, upstream_failed
 
@@ -280,7 +280,12 @@ def _apply_output_policy(body: dict, route: Route) -> int:
 def _wants_logprobs(body: dict) -> bool:
     # chat: logprobs true / top_logprobs; completions: logprobs as a number (0 still returns tokens)
     lp = body.get("logprobs")
-    return (lp is not None and lp is not False) or bool(body.get("top_logprobs"))
+    prompt = body.get("prompt_logprobs")  # vLLM: the same for the prompt; 0 still returns tokens
+    return any(x is not None and x is not False for x in (lp, prompt)) or bool(body.get("top_logprobs"))
+
+
+def _wants_token_ids(body: dict) -> bool:
+    return any(body.get(k) is not None and body[k] is not False for k in ("return_token_ids", "return_tokens_as_token_ids"))
 
 
 def _request_usage_in_stream(body: dict) -> bool:
@@ -524,10 +529,14 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         # Content inspection before the token estimate, so the estimate uses the redacted text.
         if (policy := gw.cfg.input_policy_for(tenant)) is not None:
             _inspect_input(gw, trace, body, policy, fields)
-        if gw.cfg.output_policy_for(tenant) is not None and _wants_logprobs(body):
-            # Logprobs list every generated token, so they would carry the text output inspection redacts.
-            raise GatewayError(400, "logprobs_not_supported",
-                               "logprobs can't be returned while output inspection is on for this key.")
+        if gw.cfg.output_policy_for(tenant) is not None:
+            # Both list every generated token, so they would carry the text output inspection redacts.
+            if _wants_logprobs(body):
+                raise GatewayError(400, "logprobs_not_supported",
+                                   "logprobs can't be returned while output inspection is on for this key.")
+            if _wants_token_ids(body):
+                raise GatewayError(400, "token_ids_not_supported",
+                                   "Token ids can't be returned while output inspection is on for this key.")
         if route.upstream_model:
             body["model"] = route.upstream_model
         stream = body.get("stream") is True
@@ -685,7 +694,7 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
                               reserved: int, policy, rid: str, fields: dict, headers: dict, t0: float,
                               trace: RequestTrace, up_span: Span) -> Response:
     """Non-streamed 200 with output inspection: read the whole body, scan it, then send it. Fails closed
-    (502) if the body is too large to hold or isn't JSON, because it couldn't be inspected."""
+    (502) if the body is too large to hold, isn't JSON or isn't a completion, because it couldn't be inspected."""
     buf, problem = bytearray(), None
     try:
         async for chunk in upstream.aiter_bytes():
@@ -698,33 +707,34 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
         upstream_failed(up_span, type(e).__name__)
     finally:
         await upstream.aclose()
-    body = None
+    body = found = payload = None
     if problem is None:
+        problem = "not_json"
         try:
             body = json.loads(buf)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            problem = "not_json"
-        if body is not None and not isinstance(body, dict):
-            problem, body = "not_json", None
+            if isinstance(body, dict):
+                found = inspect_response(body, policy).log_fields()
+                payload = json.dumps(body).encode()
+        except Unreadable:
+            problem = "unexpected_shape"
+        except (ValueError, RecursionError):  # also bad UTF-8, too many digits, too deeply nested
+            pass
     up_span.set_attributes(_usage_attributes(body))
     trace.close(up_span)
     gone = await request.is_disconnected()  # the client left while the model was answering
     if gone:
         fields.update(status=_NO_RESPONSE, upstream_status=upstream.status_code, outcome=_CLIENT_LEFT)
-    if body is None:
-        await _settle(gw, trace, tenant.name, reserved, reserved)  # it may have been generated: keep the estimate
+    total = _total_tokens(body)
+    actual = total if total is not None else reserved  # it may have been generated: keep the estimate
+    await _settle(gw, trace, tenant.name, reserved, actual)
+    if payload is None:
         fields.update(status=_NO_RESPONSE if gone else 502, error="output_uninspectable", detail=problem,
-                      tokens_charged=reserved,
+                      output_answers_withheld=1, tokens_charged=actual,
                       latency_ms=round((time.perf_counter() - t0) * 1000, 1))
         e = _finish(gw, trace, fields, sent=gone) or GatewayError(
             502, "output_uninspectable", "The model response could not be inspected.",
             headers={k: v for k, v in headers.items() if k.startswith("x-ratelimit")})
         return e.response(rid)
-    total = _total_tokens(body)
-    actual = total if total is not None else reserved
-    await _settle(gw, trace, tenant.name, reserved, actual)
-    found = inspect_response(body, policy).log_fields()
-    payload = json.dumps(body).encode()
     fields.update(found)
     add_finding_events(trace.root, found)
     audited = gw.audit.inspected("output", fields)

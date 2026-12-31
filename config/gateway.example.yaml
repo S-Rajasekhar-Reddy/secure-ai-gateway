@@ -37,7 +37,7 @@ inspection:
     pii: redact              # emails, phones, cards (Luhn), Aadhaar (Verhoeff), PAN
     injection: flag          # block (400 prompt_injection_suspected) | flag | off; no redact
   injection_threshold: 0.5   # heuristic score 0-1 at which the injection action applies
-  output:                    # while on (any category not off), logprobs requests get a 400
+  output:                    # while on (any category not off), requests for logprobs or token ids get a 400
     secrets: redact
     pii: redact
   stream_holdback_chars: 256 # streams: text is released this far behind the newest text

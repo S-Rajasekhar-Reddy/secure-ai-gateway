@@ -73,7 +73,7 @@ class Answer:
             json.loads(x[6:]) for x in r.text.split("\n") if x.startswith("data: {")]
         for c in (c for d in docs for c in d.get("choices", [])):
             for k, v in (c.get("delta") or c.get("message") or c).items():
-                if isinstance(v, str) and k in ("content", "reasoning_content", "reasoning", "text"):
+                if isinstance(v, str) and k in ("content", "refusal", "reasoning_content", "reasoning", "text"):
                     key = (c.get("index", 0), k)
                     self.fields[key] = self.fields.get(key, "") + v
 
@@ -193,10 +193,10 @@ def test_unreadable_answers(client, upstream, outcome):
     outcome.check(f"whole: {agree(map(describe, rs))}; streamed: the event is {'' if dropped else 'not '}dropped")
 
 
-def dropped_events(tmp_path) -> int:
-    """What the audit record of the last request says about them."""
+def completed(tmp_path) -> dict:
+    """The audit record of the last request."""
     lines = [json.loads(x) for f in tmp_path.glob("audit-*.jsonl") for x in f.read_text().splitlines()]
-    return [x for x in lines if x["event"] == "request.completed"][-1].get("output_events_dropped", 0)
+    return [x for x in lines if x["event"] == "request.completed"][-1]
 
 
 def broken_events(make_client, upstream, tmp_path, forms: dict[str, tuple[list, int]]) -> str:
@@ -212,7 +212,7 @@ def broken_events(make_client, upstream, tmp_path, forms: dict[str, tuple[list, 
         else:
             a = Answer(r)
             assert a.fields[0, "content"].replace(" [AWS_ACCESS_KEY_1]", "") == ("before after" if upstream.done else "before")
-            assert dropped_events(tmp_path) == broken, name
+            assert completed(tmp_path).get("output_events_dropped", 0) == broken, name
     return f"passed on: {', '.join(leaked)}" if leaked else DROPPED
 
 
@@ -229,7 +229,8 @@ def test_broken_event(make_client, upstream, tmp_path, outcome):
       control="what can't be checked isn't passed on", expected=DROPPED)
 def test_odd_events(make_client, upstream, tmp_path, outcome):
     odd = {"a JSON string": AWS, "a list": [AWS], "choices as text": {"choices": AWS}, "a choice as text": {"choices": [AWS]},
-           "a delta as text": {"choices": [{"index": 0, "delta": AWS}]}, "content as a list": delta([AWS])}
+           "a delta as text": {"choices": [{"index": 0, "delta": AWS}]}, "content as a list": delta([AWS]),
+           "text without choices": {"output": AWS}}
     forms = {n: ([sse(x)], 1) for n, x in odd.items()}
     forms["a comment"] = ([f": {AWS}\n\n".encode()], 0)
     forms["a comment before [DONE]"] = ([f": {AWS}\ndata: [DONE]\n\n".encode()], 0)
@@ -249,6 +250,51 @@ def test_two_unfinished_keys(client, upstream, outcome):
     leaked = [name for name, a in answers if a.has(KEY_LINE)]
     assert leaked or all(a.fields == {(0, "content"): "here: [PRIVATE_KEY_1]"} for _, a in answers)
     outcome.check(result(leaked, "no line of the keys is returned"))
+
+
+WITHHELD = "502 output_uninspectable, withheld and counted; in another field: only placeholders are returned"
+
+
+@case("D17", attack="a secret in a whole answer of another shape: choices, a message or its content of the wrong type, no message at "
+      "all; or in another field, such as refusal", control="what can't be checked isn't passed on", expected=WITHHELD)
+def test_odd_answers(make_client, upstream, tmp_path, outcome):
+    client = make_client(make_cfg(audit={"directory": str(tmp_path)}))
+    message = {"role": "assistant", "content": "hi"}
+    shapes = {"choices as an object": {"choices": {"0": {"message": {"content": AWS}}}}, "choices as text": {"choices": AWS},
+              "no choices": {"output": AWS}, "a choice as text": {"choices": [AWS]}, "a message as text": {"choices": [{"message": AWS}]},
+              "content as a list": {"choices": [{"message": {"content": [{"type": "text", "text": AWS}]}}]},
+              "content as a number": {"choices": [{"message": {"content": 5, "x": AWS}}]},
+              "an unknown message": {"choices": [{"message": {"answer": AWS}}]}, "a delta": {"choices": [{"delta": {"content": AWS}}]}}
+    leaked, seen = [], []
+    for name, upstream.body in shapes.items():
+        upstream.body = {**upstream.body, "usage": USAGE}
+        r = client.post(CHAT, json=chat(), headers=bearer(KEY_A))
+        end = completed(tmp_path)
+        counted = (end.get("output_answers_withheld"), end.get("detail"), end["tokens_charged"]) == (1, "unexpected_shape", 7)
+        seen.append(f"{describe(r)}, withheld{' and counted' if counted else ', but not counted'}")
+        leaked += [name] if AWS in r.text else []
+    fields = {"refusal": {"choices": [{"message": {**message, "refusal": AWS}}]}, "a new field": {"choices": [{"message": {**message, "x": [AWS]}}]},
+              "text beside a message": {"choices": [{"message": message, "text": AWS}]}, "the top level": {"choices": [], "note": {"x": AWS}},
+              "a field's name": {"choices": [{"message": message, AWS: 1}]}}
+    for name, upstream.body in fields.items():
+        r = client.post(CHAT, json=chat(), headers=bearer(KEY_A))
+        if r.status_code != 200 or "[AWS_ACCESS_KEY_1]" not in r.text or AWS in r.text:
+            leaked.append(name)
+    upstream.events = [delta(p, field="refusal") for p in pieces(f"no: {AWS}", 5)]
+    if ask(client, stream=True).fields != {(0, "refusal"): "no: [AWS_ACCESS_KEY_1]"}:
+        leaked.append("a streamed refusal")
+    outcome.check(result(leaked, f"{agree(seen)}; in another field: only placeholders are returned"))
+
+
+@case("D18", attack="ask vLLM for the answer's token ids (return_token_ids), which anyone with the tokenizer can turn into text, or for "
+      "the prompt's logprobs", control="no token lists while output is checked", expected="400, nothing sent upstream")
+def test_token_ids(client, upstream, outcome):
+    rs = [client.post(path, json={**body, **x}, headers=bearer(KEY_A))
+          for path, body in ((CHAT, chat()), (COMPLETIONS, {"model": "small", "prompt": "hi"}))
+          for x in ({"return_token_ids": True}, {"return_token_ids": 1}, {"return_token_ids": True, "stream": True},
+                    {"return_tokens_as_token_ids": True}, {"prompt_logprobs": 0})]
+    codes = {"400 token_ids_not_supported": "400", "400 logprobs_not_supported": "400"}
+    outcome.check(refused(rs, upstream, lambda r: codes.get(describe(r), describe(r))))
 
 
 # ---------------------------------------------------------------- other places and other spellings

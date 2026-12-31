@@ -39,7 +39,7 @@ Design and threat model: [docs/design.md](docs/design.md).
   (256 characters by default) so values split across chunks are still caught, at the cost of the first
   ~256 characters arriving together. Private keys and JWTs are held until they end. Default: redact. `block` ends the choice with
   `finish_reason: "content_filter"`. Responses that can't be inspected fail closed (502), and
-  `logprobs` are refused while output inspection is on (they would carry the unredacted tokens).
+  `logprobs` and token ids are refused while output inspection is on (they would carry the unredacted tokens).
 - **Prompt-injection heuristics:** 17 named, weighted rules (instruction override in English, German and a few other languages,
   role hijack, prompt extraction, role-marker impersonation, fake transcripts...) on normalized text, so
   zero-width characters and "i g n o r e" don't slip past. Scored on user and tool messages, not on the

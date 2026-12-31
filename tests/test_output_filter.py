@@ -7,7 +7,7 @@ import pytest
 from gateway import output_filter
 from gateway.config import DirectionPolicy
 from gateway.handlers import _UsageTap
-from gateway.output_filter import StreamFilter, inspect_response
+from gateway.output_filter import StreamFilter, Unreadable, inspect_response
 
 from .conftest import KEY_A, USAGE, make_cfg
 
@@ -259,6 +259,70 @@ def test_unreadable_events_are_dropped_and_others_kept(data, passed):
     out = f.process(f": note\nevent: x\ndata: {data}\n\n".encode())
     assert f.dropped == (passed is None)
     assert out == b"" if passed is None else (out.count(b"\n") == 2 and json.loads(out[6:]) == passed)
+
+
+# ---------------------------------------------------------------- strings outside the text fields
+
+def answer(**message):
+    return {"id": "chatcmpl-1", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok", **message}}]}
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"choices": None}, {"choices": {}}, {"choices": [None]}, {"choices": [{}]}, {"choices": [{"text": None}]},
+    {"choices": [{"message": {}}]}, {"choices": [{"message": {"role": "assistant"}}]}, {"choices": [{"text": ["x"]}]},
+    {"choices": [{"message": {"content": {}}}]}, {"choices": [{"message": {"content": "x", "reasoning": 1}}]},
+    {"choices": [{"text": "fine"}, {"message": "x"}]},
+])
+def test_an_answer_of_another_shape_is_unreadable(body):
+    with pytest.raises(Unreadable):
+        inspect_response(body, REDACT)
+
+
+@pytest.mark.parametrize("body", [
+    {"choices": []}, {"choices": [{"text": ""}]}, answer(content=None), answer(content=None, reasoning="x"),
+    {"choices": [{"message": {"role": "assistant", "tool_calls": [{"function": {"name": "f", "arguments": '{"to": "a@b.io"}'}}]}}]},
+])
+def test_a_normal_answer_stays_as_it_is(body):
+    before = json.dumps(body)
+    assert inspect_response(body, REDACT).log_fields() == {} and json.dumps(body) == before
+
+
+def test_other_fields_share_the_numbering_and_ids_keep_their_digits():
+    body = answer(content="a@b.io", refusal="c@d.io", notes=[{"a@b.io": "x a@b.io"}])
+    body["id"] = "chatcmpl-9876543210"  # shaped like a phone number, as one in 600 random ids is
+    report = inspect_response(body, REDACT)
+    assert body["choices"][0]["message"] == {"role": "assistant", "content": "[EMAIL_1]", "refusal": "[EMAIL_2]",
+                                             "notes": [{"[EMAIL_1]": "x [EMAIL_1]"}]}
+    assert body["id"] == "chatcmpl-9876543210" and report.counts == {"email": 4}
+
+
+def test_a_secret_in_another_field_is_removed_if_secrets_are_blocked():
+    body = answer(notes=f"key {AWS}")
+    assert inspect_response(body, BLOCK_SECRETS).log_fields()["output_blocked"] and body["choices"][0]["message"]["notes"] == ""
+
+
+def test_other_fields_of_a_stream():
+    f, phone = StreamFilter(REDACT, 64), "chatcmpl-9876543210"
+    event = {"id": phone, "choices": [{"index": 0, "delta": {"content": "x" * 100}, "text": f"k {AWS}", "note": phone}]}
+    for _ in range(2):  # the id is known to hold a number the second time; the note is still checked
+        out = f.process(b"data: " + json.dumps(event).encode() + b"\n\n")
+        got = json.loads(out[6:])
+        assert got["id"] == phone and got["choices"][0]["text"] == "k [AWS_ACCESS_KEY_1]"
+        assert got["choices"][0]["note"] == "chatcmpl-[PHONE_1]"
+
+
+def test_deep_answers_are_withheld_not_a_500(client, upstream):
+    for raw in (b'{"choices": [], "x": ' + b"[" * n + b"]" * n + b"}" for n in (900, 5_000, 200_000)):
+        upstream.raw_reply = raw
+        r = client.post(CHAT, headers=H, json={"model": "small", "messages": []})
+        assert r.status_code in (200, 502) and "internal_error" not in r.text
+
+
+def test_many_strings_in_an_answer_stay_linear():
+    for body in (answer(x=["a"] * 200_000), answer(x=[f"{i:06}" for i in range(100_000)])):
+        t = time.perf_counter()
+        inspect_response(body, REDACT)
+        assert time.perf_counter() - t < 1.5
 
 
 def test_usage_in_a_last_event_without_a_blank_line_is_read():

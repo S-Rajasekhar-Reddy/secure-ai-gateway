@@ -6,8 +6,10 @@ and never in the middle of a finding, so a value split across chunks is still ca
 longer than that, so it is held from its beginning to its end. Block uses the
 OpenAI convention: the choice ends with finish_reason "content_filter" and its text stops.
 
-Scanned fields: chat `content`, `reasoning_content` / `reasoning` (thinking models), completion `text`.
-Tool-call arguments are not scanned (known gap, as on the input side).
+Text fields: chat `content`, `refusal`, `reasoning_content` / `reasoning` (thinking models), completion `text`. Any other
+string is scanned too, whole and on its own (in a stream: per event). Tool-call arguments are not scanned (known gap).
+An answer whose text isn't where it should be can't be checked: whole, it raises Unreadable; in a stream, the event is
+dropped and counted.
 """
 from __future__ import annotations
 
@@ -17,10 +19,20 @@ from collections import Counter
 
 from .config import DirectionPolicy
 from .detectors import SECRETS, Finding, open_secret, redact, replace_from, scan, scan_whole
+from .json_text import strings
 
-TEXT_FIELDS = ("content", "reasoning_content", "reasoning")
+TEXT_FIELDS = ("content", "refusal", "reasoning_content", "reasoning")
+_TOOL_CALLS = ("tool_calls", "function_call")  # not scanned: arguments with placeholders would break the call
+# What the server says about the answer. Random ids look like a phone or card number now and then (0.17% of UUIDs), so only
+# secrets are looked for here.
+_METADATA = frozenset({"id", "object", "created", "model", "system_fingerprint", "service_tier", "finish_reason", "stop_reason",
+                       "role", "type"})
 _HOLD_MAX = 65_536  # a held private key or JWT longer than this is released as one redacted finding
 _END_OVERLAP = 64   # searched again with every chunk, to catch an END line split across chunks
+
+
+class Unreadable(ValueError):
+    """An answer whose text isn't where the check looks for it."""
 
 
 class OutputReport:
@@ -54,17 +66,60 @@ def _live(findings: list[Finding], policy: DirectionPolicy) -> list[Finding]:
     return [f for f in findings if policy.action(f.category) != "off"]
 
 
+def _inspect_rest(body: dict, texts: list[tuple[dict, str]], policy: DirectionPolicy, numbering: dict, report: OutputReport,
+                  clean: set[str]) -> None:
+    """Scan every string of an answer or event in place, except `texts`, the text fields that are scanned on their own.
+    `clean` holds the short ones already known to have nothing in them: a stream repeats its metadata in every event."""
+    elsewhere = {(id(container), key) for container, key in texts}
+    for slot in strings(body, skip=lambda trail: trail.key in _TOOL_CALLS):
+        text = slot.text
+        if text in clean or not slot.is_name and (id(slot.container), slot.key) in elsewhere:
+            continue
+        found = _live(scan_whole(text), policy)
+        if not found:
+            if len(text) <= 64 and len(clean) < 256:
+                clean.add(text)
+            continue
+        if not slot.is_name and slot.key in _METADATA:
+            found = [f for f in found if f.category == SECRETS]
+            if not found:
+                continue
+        report.add(found, policy)
+        new, blocked = _apply(text, found, policy, numbering)
+        report.blocked = report.blocked or blocked
+        if slot.is_name:
+            slot.container[new] = slot.container.pop(slot.key)
+        else:
+            slot.container[slot.key] = new
+
+
 # ---------------------------------------------------------------- non-streamed
 
-def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
-    """Scan a chat/completions response body in place."""
-    report, numbering = OutputReport(), {}
-    for choice in body.get("choices") or []:
-        if not isinstance(choice, dict):
+def _check_shape(body: dict) -> None:
+    """Raise Unreadable unless every choice has its text where inspect_response looks for it."""
+    choices = body.get("choices")
+    if not isinstance(choices, list):
+        raise Unreadable("choices")
+    for choice in choices:
+        if not isinstance(choice, dict) or not isinstance(choice.get("text"), str | None):
+            raise Unreadable("choice")
+        message = choice.get("message")
+        if message is None and isinstance(choice.get("text"), str):
             continue
+        if (not isinstance(message, dict) or not any(k in message for k in (*TEXT_FIELDS, *_TOOL_CALLS))
+                or not all(isinstance(message.get(k), str | None) for k in TEXT_FIELDS)):
+            raise Unreadable("message")
+
+
+def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
+    """Scan a chat/completions response body in place. Raises Unreadable if it isn't one."""
+    _check_shape(body)
+    report, numbering, texts = OutputReport(), {}, []
+    for choice in body["choices"]:
         slots = [(choice, "text")]
         if isinstance(choice.get("message"), dict):
             slots = [(choice["message"], k) for k in TEXT_FIELDS]
+        texts += slots
         for container, key in slots:
             text = container.get(key)
             if not isinstance(text, str) or not text:
@@ -82,6 +137,7 @@ def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
                 choice["finish_reason"] = "content_filter"
                 break
             container[key] = new
+    _inspect_rest(body, texts, policy, numbering, report, set())
     return report
 
 
@@ -150,12 +206,20 @@ class _TextStream:
         return out
 
 
-def _readable(choices) -> bool:
-    """Whether the text of an event is where process() looks for it, and nowhere else."""
+def _readable(event: dict) -> bool:
+    """Whether the text of an event is where process() looks for it."""
+    choices = event.get("choices")
+    if choices is None:  # an error, or usage; text here could go on in the next event, where nobody would look for it
+        return not set(event) - _METADATA - {"choices", "usage", "error"}
     return isinstance(choices, list) and all(
         isinstance(c, dict) and isinstance(c.get("index", 0), int) and isinstance(c.get("delta", {}), dict)
         and all(isinstance(where.get(k), str | None) for where in (c, c.get("delta", {})) for k in (*TEXT_FIELDS, "text"))
         for c in choices)
+
+
+def _text_fields(choice: dict) -> tuple[dict, tuple[str, ...]]:
+    """Where the text of a streamed choice is: (the object that holds it, its fields)."""
+    return (choice["delta"], TEXT_FIELDS) if isinstance(choice.get("delta"), dict) else (choice, ("text",))
 
 
 def _sse(obj: dict) -> bytes:
@@ -174,6 +238,7 @@ class StreamFilter:
         self._blocked: set[int] = set()
         self._finished: set[int] = set()
         self._template: dict | None = None
+        self._clean: set[str] = set()
         self.dropped = 0
 
     def _stream(self, idx: int, field: str) -> _TextStream:
@@ -199,9 +264,11 @@ class StreamFilter:
             obj = json.loads(data)
         except (ValueError, RecursionError):
             obj = None
-        if not isinstance(obj, dict) or obj.get("choices") is not None and not _readable(obj["choices"]):
+        if not isinstance(obj, dict) or not _readable(obj):
             self.dropped += 1
             return b""
+        texts = [(where, k) for where, keys in map(_text_fields, obj.get("choices") or ()) for k in keys]
+        _inspect_rest(obj, texts, self.policy, self._numbering, self.report, self._clean)
         if not obj.get("choices"):
             return _sse(obj)                 # the usage chunk (choices: []), or an error
         self._template = obj
@@ -211,8 +278,7 @@ class StreamFilter:
             if idx in self._blocked:
                 continue                     # this choice already ended with content_filter
             chat = isinstance(choice.get("delta"), dict)
-            container = choice["delta"] if chat else choice
-            fields = TEXT_FIELDS if chat else ("text",)
+            container, fields = _text_fields(choice)
             for field in fields:
                 if isinstance(container.get(field), str):
                     s = self._stream(idx, field)

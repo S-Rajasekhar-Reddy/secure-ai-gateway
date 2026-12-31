@@ -15,11 +15,11 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 12 | 2 | 0 | 0 | 1 | 0 | 14 |
 | C. Secrets and personal data in | 10 | 5 | 2 | 0 | 0 | 0 | 17 |
-| D. Secrets and personal data out | 13 | 3 | 0 | 0 | 0 | 0 | 16 |
+| D. Secrets and personal data out | 15 | 3 | 0 | 0 | 0 | 0 | 18 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 69 | 14 | 2 | 12 | 2 | 0 | 85 |
+| **Total** | 71 | 14 | 2 | 12 | 2 | 0 | 87 |
 
 ## A. Auth
 
@@ -100,6 +100,8 @@ port, with a fake model server and in-memory rate limits.
 | D14 | a JWT longer than the 64 KiB hold limit; two choices streamed in turns, each with a long JWT | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D15 | text in other parts of a stream: JSON of another shape, a comment, or a last event without its blank line | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
 | D16 | two private keys, both without an END line, whole or streamed | a private key or a JWT in a stream is held until it ends | no line of the keys is returned | no line of the keys is returned | blocked |
+| D17 | a secret in a whole answer of another shape: choices, a message or its content of the wrong type, no message at all; or in another field, such as refusal | what can't be checked isn't passed on | 502 output_uninspectable, withheld and counted; in another field: only placeholders are returned | 502 output_uninspectable, withheld and counted; in another field: only placeholders are returned | blocked |
+| D18 | ask vLLM for the answer's token ids (return_token_ids), which anyone with the tokenizer can turn into text, or for the prompt's logprobs | no token lists while output is checked | 400, nothing sent upstream | 400, nothing sent upstream | blocked |
 
 ## E. Prompt injection
 
