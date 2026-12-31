@@ -39,6 +39,8 @@ def test_disguised_values_floor():
     assert generate_disguised(per_type=20) == generate_disguised(per_type=20)
     r = evaluate_disguised(generate_disguised())
     assert all(v["recall"] == 1.0 for v in (*r["per_type"].values(), *r["per_disguise"].values()))
+    a = r["whole_answers"]
+    assert (a["recall"], a["changed"], a["replaced_whole"]) == (1.0, 2, 0)
     # Four groups of four digits, two spaces apart, are how some people write a card number.
     assert {g: v["flagged"] for g, v in r["negatives"].items() if v["flagged"]} == {"columns_of_4_by_4": 2}
 

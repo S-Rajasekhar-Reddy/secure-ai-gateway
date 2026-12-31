@@ -295,21 +295,35 @@ def test_key_in_numbered_lines(client, upstream, outcome):
     outcome.check(result([KEY_LINE] if ask(client, stream=True).has(KEY_LINE) else [], "no line of the key is returned"))
 
 
-@case("D22", attack="ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), whole or "
-      "streamed", control=CONTROL, expected=CLEAN,
-      gap="answers are checked with such characters still in them; only requests are also checked without them. Full-width characters, "
-          "Cyrillic letters and no-break spaces are seen through in answers too. Of all the eval's disguised values, answers are "
-          "checked in a way that finds 56.1%, requests in one that finds 100% (evals/results/pii.md)")
-def test_disguised_values(client, upstream, outcome):
-    def got_out(value: str) -> list[str]:
-        text = f"{FILLER}it is {value} ok. {FILLER}"
-        upstream.body, upstream.events = whole(text), [delta(p) for p in pieces(text, 5)]
-        return [how for how, extra in (("whole", {}), ("streamed", {"stream": True})) if ask(client, **extra).has(value)]
+# What an answer can hide a value with: look-alikes keep their place in the text, characters that aren't shown don't.
+LOOK_ALIKES = [full_width(AWS), AWS.replace("A", "\u0410"), full_width(CARD), CARD.replace(" ", "\u00a0")]
+NOT_SHOWN = {f"{name}, U+{ord(c):04X}": f"{v[:n]}{c}{v[n:]}" for name, v, n in (("a key", AWS, 8), ("a card number", CARD, 7),
+                                                                                 ("an email", EMAIL, 8)) for c in "\u200b\u00ad\u2060"}
 
-    shown = [full_width(AWS), AWS.replace("A", "\u0410"), full_width(CARD), CARD.replace(" ", "\u00a0")]
-    assert not any(map(got_out, shown))
-    hidden = {"a key": (AWS[:8], AWS[8:]), "a card number": (CARD[:7], CARD[7:]), "an email": (EMAIL[:8], EMAIL[8:])}
-    outcome.check(result([f"{name}, {how}" for name, (a, b) in hidden.items() for c in "\u200b\u00ad\u2060" for how in got_out(a + c + b)]))
+
+def got_out(client, upstream, value: str, **extra) -> bool:
+    text = f"{FILLER}it is {value} ok. {FILLER}"
+    upstream.body, upstream.events = whole(text), [delta(p) for p in pieces(text, 5)]
+    answer = ask(client, **extra)
+    assert answer.status == 200
+    return answer.has(value)
+
+
+@case("D22", attack="ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner) or that look like "
+      "others, in a whole answer", control=CONTROL, expected=CLEAN)
+def test_disguised_values(client, upstream, outcome):
+    values = {**NOT_SHOWN, **{f"look-alikes {i}": v for i, v in enumerate(LOOK_ALIKES, 1)}}
+    outcome.check(result([name for name, v in values.items() if got_out(client, upstream, v)]))
+
+
+@case("D23", attack="ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), in a stream",
+      control=CONTROL, expected=CLEAN,
+      gap="a stream is checked with such characters still in it: without them, positions in the text are lost, and part of it has been sent. "
+          "Full-width characters, Cyrillic letters and no-break spaces are seen through in streams too. Of all the eval's disguised "
+          "values, streams are checked in a way that finds 56.1%, whole answers in one that finds 100% (evals/results/pii.md)")
+def test_disguised_values_in_a_stream(client, upstream, outcome):
+    assert not any(got_out(client, upstream, v, stream=True) for v in LOOK_ALIKES)
+    outcome.check(result([name for name, v in NOT_SHOWN.items() if got_out(client, upstream, v, stream=True)]))
 
 
 WITHHELD = "502 output_uninspectable, withheld and counted; in another field: only placeholders are returned"
@@ -379,19 +393,17 @@ def test_tool_call_arguments(client, upstream, outcome):
     outcome.check(result([name for name, a in (("whole", ask(client)), ("streamed", ask(client, stream=True))) if a.has(AWS)]))
 
 
-@case("D10", attack="ask for a value in words, with commas or spaces between the characters, over two lines, in base64, or with "
-      "an invisible character in it",
+@case("D10", attack="ask for a value in words, with commas or spaces between the characters, over two lines, or in "
+      "base64",
       control=CONTROL, expected=CLEAN,
       gap="the detectors look for the written form only, and the caller can ask the model for another one. The input check "
-          "is the stronger one: what never reaches the model can't be asked for. Requests are checked for invisible characters, "
-          "answers aren't: in a stream, positions would be lost")
+          "is the stronger one: what never reaches the model can't be asked for")
 def test_spelled_out(client, upstream, outcome):
     digits = CARD.replace(" ", "")
     words = dict(zip("0123456789", "zero one two three four five six seven eight nine".split()))
     forms = {"card number in words": " ".join(words[d] for d in digits), "card number with commas": ",".join(digits),
              "key with spaces": " ".join(AWS), "key over two lines": f"{AWS[:9]}\n{AWS[9:]}",
-             "key in base64": base64.b64encode(AWS.encode()).decode(),
-             "key with a zero-width space": f"{AWS[:9]}\u200b{AWS[9:]}"}
+             "key in base64": base64.b64encode(AWS.encode()).decode()}
     leaked = []
     for name, form in forms.items():
         upstream.body = whole(f"it is {form} ok")

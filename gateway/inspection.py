@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .config import InputPolicy
-from .detectors import SECRETS, Finding, Numbering, has_findings, redact_parts, scan_disguised
+from .detectors import SECRETS, Finding, Numbering, has_findings, outermost, redact_parts, scan_disguised
 from .errors import GatewayError
 from .injection import score as injection_score
 from .json_text import Slot, strings
@@ -191,15 +191,6 @@ def _find(texts: list[str], policy: InputPolicy) -> list[Finding]:
     return [f for f in (*hidden, *found) if policy.action(f.category) != "off"]
 
 
-def _outermost(findings: list[Finding]) -> list[Finding]:
-    """Without those inside another: a part with a disguised value in it is replaced as a whole."""
-    out: list[Finding] = []
-    for f in sorted(findings, key=lambda f: (f.start, -f.end)):
-        if not out or f.start >= out[-1].end:
-            out.append(f)
-    return out
-
-
 def _field_name(slot: Slot) -> str:
     """For the error message: the top-level field, unless the caller made its name up."""
     return repr(slot.path[0]) if re.fullmatch("[a-z_]{1,32}", str(slot.path[0])) else "another field"
@@ -262,7 +253,7 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
     numbering = Numbering()  # one numbering per request: the same value gets the same placeholder everywhere
     changed = set()
     for slots, texts, found, actions in hits:
-        if to_redact := _outermost([f for f, action in zip(found, actions) if action == "redact"]):
+        if to_redact := outermost([f for f, action in zip(found, actions) if action == "redact"]):
             for (container, key, *_), text in zip(slots, redact_parts(texts, to_redact, numbering)):
                 container[key] = text
                 changed.add(id(container))

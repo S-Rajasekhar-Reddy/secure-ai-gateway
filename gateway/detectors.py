@@ -382,6 +382,15 @@ def scan_disguised(texts: list[str]) -> tuple[list[Finding], list[Finding]]:
     return kept, [hidden[i] for i in sorted(hidden)]
 
 
+def outermost(findings: list[Finding]) -> list[Finding]:
+    """Without those inside another: a part with a disguised value in it is replaced as a whole."""
+    out: list[Finding] = []
+    for f in sorted(findings, key=lambda f: (f.start, -f.end)):
+        if not out or f.start >= out[-1].end:
+            out.append(f)
+    return out
+
+
 def has_findings(text: str) -> bool:
     """Whether scan_disguised([text]) finds anything."""
     return bool(scan_whole(text)) or (shown := visible(text)) != text and bool(scan_whole(shown))

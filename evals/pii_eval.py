@@ -15,12 +15,15 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import statistics
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from gateway.config import DirectionPolicy
 from gateway.detectors import DETECTOR_TYPES, scan, scan_disguised
+from gateway.output_filter import inspect_response
 
 from .pii_data import DISGUISES, SEED, generate, generate_disguised, generate_glued
 
@@ -135,13 +138,33 @@ def glued_markdown(r: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def evaluate_answers(samples: list[dict]) -> dict:
+    """The same texts as whole answers, through what the gateway does with one: is the value gone? And what does it cost where there
+    is none: a disguised value takes the whole text with it."""
+    values = removed = harmless = changed = replaced = 0
+    for s in samples:
+        body = {"choices": [{"index": 0, "message": {"role": "assistant", "content": s["text"]}}]}
+        inspect_response(body, DirectionPolicy(secrets="redact", pii="redact"))
+        text = body["choices"][0]["message"]["content"]
+        for x in s["spans"]:
+            values += 1
+            removed += s["text"][x["start"]:x["end"]] not in text
+        if not s["spans"]:
+            harmless += 1
+            changed += text != s["text"]
+            replaced += text != s["text"] and re.fullmatch(r"\[[A-Z_]+_\d+\]", text) is not None
+    return {"values": values, "removed": removed, "recall": round(removed / values, 4), "harmless": harmless, "changed": changed,
+            "replaced_whole": replaced}
+
+
 def evaluate_disguised(samples: list[dict]) -> dict:
     r = evaluate(samples, scan_request)
     r["per_disguise"] = {}
     for name in DISGUISES:
         o = evaluate([s for s in samples if s["group"].endswith(f":{name}")], scan_request)["overall"]
         r["per_disguise"][name] = {k: o[k] for k in ("tp", "fn", "recall")}
-    r["plain_scan"] = evaluate(samples)["overall"]  # as the gateway scans an answer, whole or streamed
+    r["whole_answers"] = evaluate_answers(samples)
+    r["plain_scan"] = evaluate(samples)["overall"]  # as the gateway scans a stream
     return r
 
 
@@ -158,8 +181,11 @@ def disguised_markdown(r: dict) -> str:
     lines += [f"| **disguised, all** | {o['tp']} | {o['fp']} | {o['fn']} | **{pct(o['precision'])}** | **{pct(o['recall'])}** |", "",
               "| Disguise | Found | Missed | Recall |", "|---|---|---|---|"]
     lines += [f"| {n} | {v['tp']} | {v['fn']} | {pct(v['recall'])} |" for n, v in r["per_disguise"].items()]
-    lines += ["", f"Scanned as the gateway scans an answer, whole or streamed, with characters that aren't shown left in: recall "
-              f"{pct(r['plain_scan']['recall'])}.", "",
+    a = r["whole_answers"]
+    lines += ["", f"As whole answers, through the gateway's output inspection (redact): {a['removed']} of {a['values']} values removed "
+              f"({pct(a['recall'])}); {a['changed']} of {a['harmless']} harmless texts changed, {a['replaced_whole']} of them replaced as a "
+              "whole.", "",
+              f"Scanned as the gateway scans a stream, with characters that aren't shown left in: recall {pct(r['plain_scan']['recall'])}.", "",
               f"Look-alikes: {no['flagged']} of {no['samples']} flagged ({pct(no['rate'])})", "",
               "| Trap | Samples | Flagged | As |", "|---|---|---|---|"]
     lines += [f"| {g} | {v['samples']} | {v['flagged']} | {', '.join(f'{k} {n}' for k, n in v['as'].items()) or '-'} |"

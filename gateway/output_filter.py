@@ -1,6 +1,7 @@
 """Content inspection of model output (phase 5): secrets and PII in what the model generates.
 
-Non-streamed responses are scanned whole. Streamed responses are scanned per choice and per text field
+Non-streamed responses are scanned whole, also without the characters that aren't shown (a zero-width space in a key); a text with
+such a value in it is replaced as a whole. In a stream that isn't done: its text has been partly sent by then (known gap). Streamed responses are scanned per choice and per text field
 with a holdback window: text is released only once it is `holdback` characters behind the newest text,
 and never in the middle of a finding, so a value split across chunks is still caught. A private key or a JWT can be
 longer than that, so it is held from its beginning to its end. Block uses the
@@ -18,8 +19,8 @@ import re
 from collections import Counter
 
 from .config import DirectionPolicy
-from .detectors import (SECRETS, Finding, Numbering, key_begun, open_secret, redact, replace_from, rest_of_key, scan,
-                        scan_whole)
+from .detectors import (SECRETS, Finding, Numbering, key_begun, open_secret, outermost, redact, replace_from,
+                        rest_of_key, scan, scan_disguised, scan_whole)
 from .json_text import strings
 
 TEXT_FIELDS = ("content", "refusal", "reasoning_content", "reasoning")
@@ -61,11 +62,17 @@ def _apply(text: str, findings: list[Finding], policy: DirectionPolicy, numberin
     """(new text, blocked). Findings with action off must already be removed."""
     if any(policy.action(f.category) == "block" for f in findings):
         return "", True
-    return redact(text, [f for f in findings if policy.action(f.category) == "redact"], numbering), False
+    return redact(text, outermost([f for f in findings if policy.action(f.category) == "redact"]), numbering), False
 
 
 def _live(findings: list[Finding], policy: DirectionPolicy) -> list[Finding]:
     return [f for f in findings if policy.action(f.category) != "off"]
+
+
+def _find_whole(text: str, policy: DirectionPolicy) -> list[Finding]:
+    """What is in a text that is complete, disguised values included."""
+    found, hidden = scan_disguised([text])
+    return _live([*hidden, *found], policy)
 
 
 def _inspect_rest(body: dict, texts: list[tuple[dict, str]], policy: DirectionPolicy, numbering: Numbering, report: OutputReport,
@@ -77,7 +84,7 @@ def _inspect_rest(body: dict, texts: list[tuple[dict, str]], policy: DirectionPo
         text = slot.text
         if text in clean or not slot.is_name and (id(slot.container), slot.key) in elsewhere:
             continue
-        found = _live(scan_whole(text), policy)
+        found = _find_whole(text, policy)
         if not found:
             if len(text) <= 64 and len(clean) < 256:
                 clean.add(text)
@@ -126,7 +133,7 @@ def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
             text = container.get(key)
             if not isinstance(text, str) or not text:
                 continue
-            found = _live(scan_whole(text), policy)
+            found = _find_whole(text, policy)
             if not found:
                 continue
             report.add(found, policy)

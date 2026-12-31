@@ -356,6 +356,42 @@ def test_a_normal_answer_stays_as_it_is(body):
     assert inspect_response(body, REDACT).log_fields() == {} and json.dumps(body) == before
 
 
+@pytest.mark.parametrize("hidden", ["\u200b", "\u00ad", "\u2060"])
+@pytest.mark.parametrize("field", ["content", "reasoning_content", "refusal", "notes"])
+def test_a_value_with_characters_not_shown_takes_its_whole_text_with_it(hidden, field):
+    body = answer(**{field: f"it is {AWS[:8]}{hidden}{AWS[8:]} ok, or a@b.io"})
+    report = inspect_response(body, REDACT)
+    assert body["choices"][0]["message"][field] == "[AWS_ACCESS_KEY_1]"
+    assert report.counts == {"aws_access_key": 1, "email": 1}
+    body = {"object": "text_completion", "choices": [{"index": 0, "text": f"a@{hidden}b.io"}]}
+    inspect_response(body, REDACT)
+    assert body["choices"][0]["text"] == "[EMAIL_1]"
+
+
+def test_a_value_with_characters_not_shown_blocks_or_is_only_counted():
+    body = answer(content=f"it is {AWS[:8]}\u200b{AWS[8:]} ok", reasoning_content="hm")
+    report = inspect_response(body, BLOCK_SECRETS)
+    assert report.blocked and body["choices"][0]["finish_reason"] == "content_filter"
+    assert body["choices"][0]["message"]["content"] == body["choices"][0]["message"]["reasoning_content"] == ""
+    body = answer(content=(text := f"it is {AWS[:8]}\u200b{AWS[8:]} ok"))
+    report = inspect_response(body, DirectionPolicy(secrets="flag", pii="redact"))
+    assert body["choices"][0]["message"]["content"] == text and report.log_fields()["output_actions"] == {"secrets": "flag"}
+
+
+@pytest.mark.parametrize("text", [
+    "\U0001f469\u200d\U0001f4bb\u2764\ufe0f Steps 1\ufe0f\u20e3 2\ufe0f\u20e3 3\ufe0f\u20e3 4\ufe0f\u20e3, order 123456",
+    "Donau\u00addampf\u00adschiff, \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 12345",
+])
+def test_ordinary_text_with_characters_not_shown_stays_as_it_is(text):
+    body = answer(content=text)
+    assert inspect_response(body, REDACT).log_fields() == {} and body["choices"][0]["message"]["content"] == text
+
+
+def test_an_answer_full_of_characters_not_shown_stays_linear():
+    for piece in ("1\u200b", "a\u00ad@", "eyJ\u2060", "AKIA\u200b", "4111\u200b "):
+        assert_linear(lambda n: answer(content=piece * (n // len(piece))), lambda b: inspect_response(b, REDACT), 25_000)
+
+
 def test_other_fields_share_the_numbering_and_ids_keep_their_digits():
     body = answer(content="a@b.io", refusal="c@d.io", notes=[{"a@b.io": "x a@b.io"}])
     body["id"] = "chatcmpl-9876543210"  # shaped like a phone number, as one in 600 random ids is

@@ -216,10 +216,10 @@ injection, with numbers for how well each detector works.
   The text parts of one message are scanned one by one and then as one text.
   **Disguised characters** (since 31 Dec, `gateway/disguise.py`). Everything is also scanned with full-width characters, digits of
   other scripts, no-break spaces, dashes and look-alike Cyrillic, Greek and Armenian letters replaced by the ASCII character,
-  one for one, so the value is redacted where it stands. That goes for answers and streams too. In requests, everything
-  is scanned a third time without the characters that aren't shown (zero-width spaces, soft hyphens, variation selectors,
-  control characters). Positions are lost there, so a value found only that way takes the whole text part with it. The
-  text sent on is never normalized. Accents that are characters of their own are left alone: text from macOS has them.
+  one for one, so the value is redacted where it stands. That goes for answers and streams too. In requests and, since session 6, in
+  whole answers everything is scanned a third time without the characters that aren't shown (zero-width spaces, soft hyphens, variation selectors,
+  control characters). Positions are lost there, so a value found only that way takes the whole text part (in an answer: the whole text field) with
+  it. In a stream such a value isn't found (D23): part of the text has been sent by then. The text sent on is never normalized. Accents that are characters of their own are left alone: text from macOS has them.
 - Output, non-streamed: the whole body is read (up to 1 MiB), scanned and re-serialized before it is returned.
   A body that is too large, isn't JSON or doesn't have the shape of a completion can't be inspected, so the gateway fails
   closed: 502 `output_uninspectable`, with the reason in `detail` (`too_large`, `not_json`, `unexpected_shape`) and
@@ -295,8 +295,8 @@ tenants:
   the 40 glued `sk-` keys of no known kind. 40 look-alikes are flagged, all of them names made to fit the rule, such as
   `task-proj-...-V2`; before, none was.
 - Disguised values, a third set (2,000 values with invisible, full-width or look-alike characters or no-break spaces; 360
-  harmless texts with such characters): recall 16.2% before, 100% now. That is for requests. In answers, whole or streamed,
-  characters that aren't shown stay in: 56.1% (red-team D22).
+  harmless texts with such characters): recall 16.2% before, 100% now, in requests and (since session 6, red-team D22) in whole
+  answers. In streams characters that aren't shown stay in: 56.1% (red-team D23).
   Two harmless texts are flagged, rows of exactly four 4-digit numbers two spaces apart; before, 39 were, because columns of
   numbers were taken for Aadhaar numbers. Aadhaar and card numbers with double spaces now count only if they stand alone.
 - An Aadhaar-shaped number in digits of another script crashed the detector (the request got a 500). It doesn't any more.
