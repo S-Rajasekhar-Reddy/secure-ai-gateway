@@ -9,6 +9,7 @@ from gateway.errors import GatewayError
 from gateway.inspection import inspect_input
 
 from .conftest import KEY_A, KEY_B, make_cfg
+from .timing import assert_linear
 
 CHAT = "/v1/chat/completions"
 COMPLETIONS = "/v1/completions"
@@ -210,13 +211,12 @@ def test_same_value_gets_the_same_placeholder_split_or_not():
     assert body["messages"][1]["content"] == "[EMAIL_1]"
 
 
-@pytest.mark.parametrize("texts", [["a"] * 30_000, ["a@b.i", "o "] * 7_000, ["sk-" + "a" * 25] * 3_500, ["a" * 50_000] * 2,
-                                   ["AKIAIOSFO", "DNN7EXAMPLE "] * 5_000],
-                         ids=["letters", "split-emails", "keys", "long", "split-keys"])
-def test_many_parts_stay_linear(texts):
-    t = time.perf_counter()
-    redacted(*texts)
-    assert time.perf_counter() - t < 0.5
+@pytest.mark.parametrize("texts,n", [
+    (lambda n: ["a"] * n, 7_500), (lambda n: ["a@b.i", "o "] * n, 1_750), (lambda n: [f"u{i}@b.io " for i in range(n)], 4_000),
+    (lambda n: ["sk-" + "a" * 25] * n, 875), (lambda n: ["a" * n] * 2, 12_500), (lambda n: ["AKIAIOSFO", "DNN7EXAMPLE "] * n, 1_250),
+], ids=["letters", "split-emails", "different-emails", "keys", "long", "split-keys"])
+def test_many_parts_stay_linear(texts, n):
+    assert_linear(texts, lambda parts: redacted(*parts), n)
 
 
 def test_a_value_with_an_invisible_character_takes_its_whole_part_with_it():
@@ -334,16 +334,26 @@ def test_other_fields_follow_the_tenants_actions(policy, sent_on):
     assert body["user"] == (f"a@b.io {AWS}" if sent_on else "a@b.io [AWS_ACCESS_KEY_1]")
 
 
-@pytest.mark.parametrize("field", [
-    {"x": ["123456"] * 110_000}, {"x": ["123456"] * 110_000 + ["a@b.io"]}, {"x": ["a@b.io"] * 100_000}, {"x": [[[["a@b.io"] * 50_000]]]},
-    {"documents": [{"t": "a@b.io"}] * 60_000}, {"x": {f"{i:07}": 1 for i in range(80_000)}}, {"tools": [{"function": {"description": "word " * 200_000}}]},
-], ids=["clean", "one-hit", "all-hits", "nested", "redacted", "names", "long"])
-def test_a_megabyte_of_other_fields_stays_linear(field):
-    t = time.perf_counter()
+def inspect_or_block(body):
     try:
-        inspect_input({**chat("hi"), **field}, DEFAULT)
+        inspect_input(body, DEFAULT)
     except GatewayError as e:
         assert e.code == "content_blocked"
+
+
+@pytest.mark.parametrize("field,n", [(lambda n: {"x": ["a@b.io"] * n}, 25_000), (lambda n: {"documents": [{"t": "a@b.io"} for _ in range(n)]}, 15_000)],
+                         ids=["all-hits", "redacted"])
+def test_a_megabyte_of_findings_in_other_fields_stays_linear(field, n):
+    assert_linear(lambda n: {**chat("hi"), **field(n)}, inspect_or_block, n)
+
+
+@pytest.mark.parametrize("field", [
+    {"x": ["123456"] * 110_000}, {"x": ["123456"] * 110_000 + ["a@b.io"]}, {"x": [[[["a@b.io"] * 50_000]]]},
+    {"x": {f"{i:07}": 1 for i in range(80_000)}}, {"tools": [{"function": {"description": "word " * 200_000}}]},
+], ids=["clean", "one-hit", "nested", "names", "long"])
+def test_a_megabyte_of_other_fields_is_read_in_time(field):
+    t = time.perf_counter()
+    inspect_or_block({**chat("hi"), **field})
     took = time.perf_counter() - t
     print(f"{took:.2f} s")
     assert took < 3

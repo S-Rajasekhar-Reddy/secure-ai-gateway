@@ -10,6 +10,7 @@ from gateway.handlers import _UsageTap
 from gateway.output_filter import StreamFilter, Unreadable, inspect_response
 
 from .conftest import KEY_A, USAGE, make_cfg
+from .timing import assert_linear
 
 CHAT = "/v1/chat/completions"
 H = {"authorization": f"Bearer {KEY_A}"}
@@ -306,9 +307,8 @@ def test_nothing_is_dropped_past_the_hold_limit_unless_secrets_are_redacted(monk
 
 
 def test_open_jwt_is_cheap_to_hold():
-    t = time.perf_counter()
-    events, _, _ = run(chunks(token(3000), 4), holdback=256)
-    assert time.perf_counter() - t < 0.5 and text_of(events) == "[JWT_1]"
+    events, _, _ = assert_linear(lambda n: chunks(token(n), 4), lambda raw: run(raw, holdback=256), 750)
+    assert text_of(events) == "[JWT_1]"
 
 
 # ---------------------------------------------------------------- events that can't be read
@@ -387,11 +387,9 @@ def test_deep_answers_are_withheld_not_a_500(client, upstream):
         assert r.status_code in (200, 502) and "internal_error" not in r.text
 
 
-def test_many_strings_in_an_answer_stay_linear():
-    for body in (answer(x=["a"] * 200_000), answer(x=[f"{i:06}" for i in range(100_000)])):
-        t = time.perf_counter()
-        inspect_response(body, REDACT)
-        assert time.perf_counter() - t < 1.5
+@pytest.mark.parametrize("values,n", [(lambda n: ["a"] * n, 50_000), (lambda n: [f"{i:06}" for i in range(n)], 25_000)], ids=["same", "different"])
+def test_many_strings_in_an_answer_stay_linear(values, n):
+    assert_linear(lambda n: answer(x=values(n)), lambda body: inspect_response(body, REDACT), n)
 
 
 def test_usage_in_a_last_event_without_a_blank_line_is_read():
