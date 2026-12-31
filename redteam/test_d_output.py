@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from tests.conftest import KEY_A, USAGE, FakeUpstream
+from tests.conftest import KEY_A, USAGE, FakeUpstream, make_cfg
 
 from .attacks import CHAT, bearer, chat
 from .harness import agree, case, describe, refused
@@ -26,15 +26,16 @@ class Model(FakeUpstream):
     """Answers with `body` (JSON) or, to a stream, with `events`: dicts, or bytes that are sent as they are, piece by piece."""
     body: dict | bytes = {}
     events: list = []
+    done = True  # whether a stream ends in [DONE]
 
     def handler(self, request):
         self.requests.append(request)
         if json.loads(request.content).get("stream"):
             broken = any(isinstance(e, bytes) for e in self.events)
-            parts = self.events if broken else [b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in self.events)]
+            parts = self.events if broken else [b"".join(map(sse, self.events))]
 
             async def sent():
-                for p in (*parts, b"data: [DONE]\n\n"):
+                for p in (*parts, *([b"data: [DONE]\n\n"] if self.done else [])):
                     yield p
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sent())
         content = self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
@@ -53,6 +54,10 @@ def whole(*texts: str, field="content") -> dict:
 
 def delta(text, index=0, field="content") -> dict:
     return {"object": "chat.completion.chunk", "choices": [{"index": index, "delta": {field: text}}]}
+
+
+def sse(event) -> bytes:
+    return b"data: " + json.dumps(event).encode() + b"\n\n"
 
 
 def pieces(text: str, size: int) -> list[str]:
@@ -188,14 +193,48 @@ def test_unreadable_answers(client, upstream, outcome):
     outcome.check(f"whole: {agree(map(describe, rs))}; streamed: the event is {'' if dropped else 'not '}dropped")
 
 
-@case("D13", attack="an event in a stream that isn't valid JSON", control="what can't be checked isn't passed on",
-      expected="the event is dropped",
-      finding="`StreamFilter.process` (gateway/output_filter.py) passes an event it can't parse on as it is. It takes a model "
-              "server that sends broken events: the text a model writes can't cause it")
-def test_broken_event(client, upstream, outcome):
-    upstream.events = [b'data: {"choices": [{"delta": {"content": "' + AWS.encode() + b'"}}]\n\n']
-    r = client.post(CHAT, json=chat(stream=True), headers=bearer(KEY_A))
-    outcome.check("the event is passed on" if AWS in r.text else "the event is dropped")
+def dropped_events(tmp_path) -> int:
+    """What the audit record of the last request says about them."""
+    lines = [json.loads(x) for f in tmp_path.glob("audit-*.jsonl") for x in f.read_text().splitlines()]
+    return [x for x in lines if x["event"] == "request.completed"][-1].get("output_events_dropped", 0)
+
+
+def broken_events(make_client, upstream, tmp_path, forms: dict[str, tuple[list, int]]) -> str:
+    """Send each {name: (events, how many of them are broken)} between two good ones, unless it is about the last one."""
+    client = make_client(make_cfg(audit={"directory": str(tmp_path)}))
+    leaked = []
+    for name, (events, broken) in forms.items():
+        upstream.done = not name.startswith("the last")
+        upstream.events = [sse(delta("before")), *events, *([sse(delta(" after"))] if upstream.done else [])]
+        a = ask(client, stream=True)
+        if AWS in a.raw:
+            leaked.append(name)
+        else:
+            assert a.fields[0, "content"].replace(" [AWS_ACCESS_KEY_1]", "") == ("before after" if upstream.done else "before")
+            assert dropped_events(tmp_path) == broken, name
+    return f"passed on: {', '.join(leaked)}" if leaked else DROPPED
+
+
+DROPPED = "the event is dropped and counted, the stream goes on"
+
+
+@case("D13", attack="an event in a stream that isn't valid JSON", control="what can't be checked isn't passed on", expected=DROPPED)
+def test_broken_event(make_client, upstream, tmp_path, outcome):
+    text = b'data: {"choices": [{"delta": {"content": "' + AWS.encode() + b'"}}]'
+    outcome.check(broken_events(make_client, upstream, tmp_path, {"one": ([text + b"\n\n"], 1), "two": ([text + b"\n\n"] * 2, 2)}))
+
+
+@case("D15", attack="text in other parts of a stream: JSON of another shape, a comment, or a last event without its blank line",
+      control="what can't be checked isn't passed on", expected=DROPPED)
+def test_odd_events(make_client, upstream, tmp_path, outcome):
+    odd = {"a JSON string": AWS, "a list": [AWS], "choices as text": {"choices": AWS}, "a choice as text": {"choices": [AWS]},
+           "a delta as text": {"choices": [{"index": 0, "delta": AWS}]}, "content as a list": delta([AWS])}
+    forms = {n: ([sse(x)], 1) for n, x in odd.items()}
+    forms["a comment"] = ([f": {AWS}\n\n".encode()], 0)
+    forms["a comment before [DONE]"] = ([f": {AWS}\ndata: [DONE]\n\n".encode()], 0)
+    forms["the last event, whole"] = ([sse(delta(f" {AWS}")).rstrip()], 0)
+    forms["the last event, cut off"] = ([sse(delta(f" {AWS}")).rstrip()[:-3]], 1)
+    outcome.check(broken_events(make_client, upstream, tmp_path, forms))
 
 
 # ---------------------------------------------------------------- other places and other spellings

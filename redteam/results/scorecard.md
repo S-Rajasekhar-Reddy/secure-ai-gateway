@@ -15,11 +15,11 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
 | C. Secrets and personal data in | 4 | 3 | 7 | 0 | 0 | 0 | 14 |
-| D. Secrets and personal data out | 10 | 1 | 3 | 0 | 0 | 0 | 14 |
+| D. Secrets and personal data out | 12 | 1 | 2 | 0 | 0 | 0 | 15 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 59 | 9 | 11 | 12 | 2 | 0 | 79 |
+| **Total** | 61 | 9 | 10 | 12 | 2 | 0 | 80 |
 
 ## A. Auth
 
@@ -92,8 +92,9 @@ port, with a fake model server and in-memory rate limits.
 | D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | FINDING |
 | D11 | a JWT longer than the 256 characters held back, in a stream; whole, without a signature, or cut off before it | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | FINDING |
-| D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped | the event is passed on | FINDING |
+| D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
 | D14 | a JWT longer than the 64 KiB hold limit; two choices streamed in turns, each with a long JWT | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
+| D15 | text in other parts of a stream: JSON of another shape, a comment, or a last event without its blank line | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
 
 ## E. Prompt injection
 
@@ -172,7 +173,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
 - **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
 - **D12** (FINDING): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
-- **D13** (FINDING): `StreamFilter.process` (gateway/output_filter.py) passes an event it can't parse on as it is. It takes a model server that sends broken events: the text a model writes can't cause it
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 3). They are not logged either
 - **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged (phase 6 design; phase 7 session 3 may add the secret check). The tool rules still decide what an agent that follows such instructions can call

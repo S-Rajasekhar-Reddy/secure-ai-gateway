@@ -386,7 +386,10 @@ class _UsageTap:
             else:
                 out = self._drain(final=True)
                 if self.filter:
+                    if self._buf.strip() and not self._usage_event(last := bytes(self._buf)):
+                        out += self.filter.process(last)  # the stream ended before the blank line that ends an event
                     out += self.filter.flush_events()  # text still held when the stream ended
+                    self._buf.clear()
                 rest = bytes(out + self._buf)
             self._buf.clear()
             return rest
@@ -617,6 +620,8 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
                 fields.update(found)
                 add_finding_events(trace.root, found)
                 audited = gw.audit.inspected("output", fields)
+                if out_filter.dropped:
+                    fields["output_events_dropped"] = out_filter.dropped
             if tap.uninspectable:
                 fields["error"] = "output_uninspectable"
             fields.update(tokens_charged=actual, bytes_out=0 if unsent else sent,

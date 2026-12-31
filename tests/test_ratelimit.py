@@ -170,7 +170,7 @@ def test_stream_usage_requested_settled_and_hidden(make_client, upstream, backen
 def test_stream_usage_kept_when_client_asked(make_client, upstream, backend):
     c = make_client(limited_cfg(tpm=2000), backend)
     text = _stream(c, stream_options={"include_usage": True})
-    assert '"total_tokens": 7' in text
+    assert '"total_tokens":7' in text.replace(" ", "")
     assert backend.level("team-a:tokens", 2000) == pytest.approx(2000 - USAGE["total_tokens"])
 
 

@@ -164,8 +164,21 @@ class _TextStream:
         return out
 
 
+def _readable(choices) -> bool:
+    """Whether the text of an event is where process() looks for it, and nowhere else."""
+    return isinstance(choices, list) and all(
+        isinstance(c, dict) and isinstance(c.get("index", 0), int) and isinstance(c.get("delta", {}), dict)
+        and all(isinstance(where.get(k), str | None) for where in (c, c.get("delta", {})) for k in (*TEXT_FIELDS, "text"))
+        for c in choices)
+
+
+def _sse(obj: dict) -> bytes:
+    return b"data: " + json.dumps(obj, separators=(",", ":")).encode() + b"\n\n"
+
+
 class StreamFilter:
-    """Rewrites SSE events of a streamed chat/completions response."""
+    """Rewrites SSE events of a streamed chat/completions response. Every event is written anew, so nothing that wasn't
+    parsed is passed on; one that can't be parsed is dropped and counted in `dropped`."""
 
     def __init__(self, policy: DirectionPolicy, holdback: int) -> None:
         self.policy, self.holdback = policy, holdback
@@ -175,6 +188,7 @@ class StreamFilter:
         self._blocked: set[int] = set()
         self._finished: set[int] = set()
         self._template: dict | None = None
+        self.dropped = 0
 
     def _stream(self, idx: int, field: str) -> _TextStream:
         key = (idx, field)
@@ -189,21 +203,24 @@ class StreamFilter:
         return {field: s.flush() for (i, field), s in self._streams.items() if i == idx and s.pending}
 
     def process(self, event: bytes) -> bytes:
-        data = b"".join(line[5:].strip() for line in event.splitlines() if line.startswith(b"data:"))
+        lines = [line[5:].strip() for line in event.splitlines() if line.startswith(b"data:")]
+        if not lines:
+            return b":\n\n"                  # a comment, sent to keep the connection open: without its text
+        data = b"".join(lines)
         if data == b"[DONE]":
-            return self.flush_events() + event
+            return self.flush_events() + b"data: [DONE]\n\n"
         try:
             obj = json.loads(data)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return event
-        if not isinstance(obj, dict) or not isinstance(obj.get("choices"), list) or not obj["choices"]:
-            return event                     # e.g. the usage chunk (choices: [])
+        except (ValueError, RecursionError):
+            obj = None
+        if not isinstance(obj, dict) or obj.get("choices") is not None and not _readable(obj["choices"]):
+            self.dropped += 1
+            return b""
+        if not obj.get("choices"):
+            return _sse(obj)                 # the usage chunk (choices: []), or an error
         self._template = obj
         kept = []
         for choice in obj["choices"]:
-            if not isinstance(choice, dict):
-                kept.append(choice)
-                continue
             idx = choice.get("index", 0)
             if idx in self._blocked:
                 continue                     # this choice already ended with content_filter
@@ -235,7 +252,7 @@ class StreamFilter:
         if not kept:
             return b""
         obj["choices"] = kept
-        return b"data: " + json.dumps(obj, separators=(",", ":")).encode() + b"\n\n"
+        return _sse(obj)
 
     def flush_events(self) -> bytes:
         """Release text still held for choices that never sent a finish_reason (called before [DONE]
@@ -259,5 +276,5 @@ class StreamFilter:
                 choice = {"index": idx, "text": texts.get("text", ""), "finish_reason": None}
             event = {k: self._template[k] for k in ("id", "object", "created", "model") if k in self._template}
             event["choices"] = [choice]
-            out += b"data: " + json.dumps(event, separators=(",", ":")).encode() + b"\n\n"
+            out += _sse(event)
         return out

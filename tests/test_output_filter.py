@@ -222,6 +222,38 @@ def test_open_jwt_is_cheap_to_hold():
     assert time.perf_counter() - t < 0.5 and text_of(events) == "[JWT_1]"
 
 
+# ---------------------------------------------------------------- events that can't be read
+
+@pytest.mark.parametrize("data,passed", [
+    ('{"choices": [}', None), ("", None), ("[1]", None), ('{"choices": {}}', None), ('{"choices": [1]}', None),
+    ('{"choices": [{"index": [], "delta": {}}]}', None), ('{"choices": [{"index": 0, "text": ["x"]}]}', None),
+    ("[" * 100_000, None), ('{"n": ' + "9" * 5000 + "}", None),
+    ('{"error": {"message": "out of memory"}}', {"error": {"message": "out of memory"}}),  # clients need to see it
+    ('{"choices": [], "usage": {"total_tokens": 3}}', {"choices": [], "usage": {"total_tokens": 3}}),
+    ('{"choices": "x", "choices": null}', {"choices": None}),
+    ('{"choices": [{"index": 0, "delta": {"content": null, "role": "assistant"}}]}',
+     {"choices": [{"index": 0, "delta": {"content": None, "role": "assistant"}}]}),
+])
+def test_unreadable_events_are_dropped_and_others_kept(data, passed):
+    f = StreamFilter(REDACT, 64)
+    out = f.process(f": note\nevent: x\ndata: {data}\n\n".encode())
+    assert f.dropped == (passed is None)
+    assert out == b"" if passed is None else (out.count(b"\n") == 2 and json.loads(out[6:]) == passed)
+
+
+def test_usage_in_a_last_event_without_a_blank_line_is_read():
+    tap = _UsageTap(stream=True, strip_usage_chunk=True, output_filter=StreamFilter(REDACT, 64))
+    assert tap.feed(b'data: {"choices": [], "usage": {"total_tokens": 7}}') + tap.finish() == b"" and tap.total == 7
+
+
+def test_dropped_events_are_in_the_access_log_only_if_there_are_any(client, upstream, caplog):
+    caplog.set_level("INFO", logger="gateway.access")
+    for data, n in ((b"data: {}\n\ndata: {\n\n", 1), (b"data: {}\n\n", None)):
+        upstream.raw_reply = data
+        r = client.post(CHAT, headers=H, json={"model": "small", "stream": True, "messages": []})
+        assert r.status_code == 200 and log_entry(caplog).get("output_events_dropped") == n
+
+
 # ---------------------------------------------------------------- through the gateway
 
 def log_entry(caplog):
