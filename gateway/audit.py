@@ -21,6 +21,7 @@ Rules (docs/design.md, phase 6):
   - Except for refusals that come in floods: a caller without a tenant (no or a bad key, a bad Origin) and a tenant
     over its rate limit. The first one per client address or tenant and minute is written like any other, the rest are
     counted, and one refusals.repeated event at the end of the minute has the count.
+  - Model lists have no rate limit, so they are counted per tenant in the same way: requests.repeated.
   - A client's address appears only as a keyed hash (client_ref.py): this log can't be edited, so nothing personal goes in.
 
 Writes are plain blocking appends from the event loop, without fsync: they survive a crash of the gateway,
@@ -53,6 +54,7 @@ copylog = logging.getLogger("gateway.audit")
 
 SCHEMA_VERSION = 1
 NO_PREVIOUS = "0" * 64  # `prev` of a chain's first line
+MODELS_PATH = "/v1/models"
 CLIENT_LEFT = "client_disconnected"  # `outcome` when the client left before its response had been relayed
 _EXPORT_TIMEOUT_S = 2.0
 _CHECKPOINT_DELAY_MS = 1000
@@ -109,15 +111,21 @@ def _now() -> str:
 
 @dataclass
 class _Repeats:
-    """Refusals of one client address or tenant after its first in this window."""
+    """Refusals of one client address or tenant, or model lists of one tenant, after the first in this window."""
     who: dict[str, str]
+    lists: bool = False  # model lists: allowed, so without error codes
     since: str = field(default_factory=_now)
     reasons: Counter = field(default_factory=Counter)
     paths: Counter = field(default_factory=Counter)
 
+    @property
+    def event(self) -> str:
+        return "requests.repeated" if self.lists else "refusals.repeated"
+
     def summary(self) -> dict:
-        return {**self.who, "decision": "deny", "reason": "repeated_refusals", "since": self.since,
-                "count": self.reasons.total(), "reasons": dict(self.reasons), "paths": dict(self.paths)}
+        decided = {"decision": "allow", "reason": "repeated_model_lists"} if self.lists else \
+            {"decision": "deny", "reason": "repeated_refusals", "reasons": dict(self.reasons)}
+        return {**self.who, **decided, "since": self.since, "count": self.paths.total(), "paths": dict(self.paths)}
 
 
 class AuditLog:
@@ -175,8 +183,8 @@ class AuditLog:
             self._window.cancel()
             self._window = None
         self._write_repeats()  # before the last checkpoint, which then covers them
-        if left := sum(r.reasons.total() for r in self._repeats.values()):
-            log.error("audit log: stopping; %d repeated refusal(s) were never recorded", left)
+        if left := sum(r.paths.total() for r in self._repeats.values()):
+            log.error("audit log: stopping; %d repeated refusal(s) or model list(s) were never recorded", left)
         self._stopped = True
         if self._fd is not None:
             self._checkpoint()
@@ -261,7 +269,7 @@ class AuditLog:
         except OSError:
             raise unavailable() from None
 
-    # ---------------------------------------------------------------- repeated refusals
+    # ---------------------------------------------------------------- repeated refusals and model lists
 
     def _repeats_key(self, e: GatewayError, fields: Mapping, address: str | None) -> tuple[str, str] | None:
         """Whose refusals this one is counted with; None if it is always written, or never (no decision, e.g. bad JSON)."""
@@ -285,11 +293,26 @@ class AuditLog:
         repeats.paths[fields["path"]] += 1
         return True
 
+    @staticmethod
+    def _lists_key(fields: Mapping) -> tuple[str, str] | None:
+        """Whose model lists this request is counted with, if it is an answered one."""
+        listed = fields["path"] == MODELS_PATH and "tenant" in fields and "error" not in fields
+        return ("models", fields["tenant"]) if listed else None
+
+    def list_only_counted(self, fields: Mapping) -> bool:
+        """True if this model list repeats one that is already in the log for this window. It is counted, and gets no event.
+        Never while events are being lost: unlike a refusal, an answer must not go out then (on_write_error: closed)."""
+        repeats = self._repeats.get(self._lists_key(fields))
+        if repeats is None or self._stopped or self._lost:
+            return False
+        repeats.paths[fields["path"]] += 1
+        return True
+
     def _count_repeats(self, key: tuple[str, str], fields: Mapping) -> None:
         kind, name = key
-        who = {"tenant": name} if kind == "tenant" else {"client_ref": _OTHERS} if kind == _OTHERS else \
+        who = {"tenant": name} if kind in ("tenant", "models") else {"client_ref": _OTHERS} if kind == _OTHERS else \
             {k: fields[k] for k in ("client_ref",) if k in fields}
-        self._repeats[key] = _Repeats(who)
+        self._repeats[key] = _Repeats(who, lists=kind == "models")
         self._start_window()
 
     def _start_window(self) -> None:
@@ -303,14 +326,14 @@ class AuditLog:
             self._start_window()
 
     def _write_repeats(self) -> None:
-        """One event per address or tenant that was refused more than once. Counts that can't be written are kept."""
-        self._repeats = {k: r for k, r in self._repeats.items() if r.reasons}
+        """One event per address or tenant that was counted at all. Counts that can't be written are kept."""
+        self._repeats = {k: r for k, r in self._repeats.items() if r.paths}
         for key, repeats in list(self._repeats.items()):
             try:
                 self._recover()
-                self._append("refusals.repeated", repeats.summary())
+                self._append(repeats.event, repeats.summary())
             except OSError as e:
-                log.error("audit log: repeated refusals couldn't be written (%s); their counts are kept", e.strerror)
+                log.error("audit log: repeated refusals or model lists couldn't be written (%s); their counts are kept", e.strerror)
                 return
             del self._repeats[key]
 
@@ -375,8 +398,11 @@ class AuditLog:
             refused = 400 <= status < 500 and status != 499 or status == 200 and outcome == "refused"
             decision = "deny" if refused else "error"
         facts = {k: v for k, v in fields.items() if k not in _ACCESS_LOG_ONLY}
-        return self.record("request.completed", {**facts, "decision": decision,
-                                                 "reason": error or (outcome if outcome == CLIENT_LEFT else None)})
+        written = self.record("request.completed", {**facts, "decision": decision,
+                                                    "reason": error or (outcome if outcome == CLIENT_LEFT else None)})
+        if written and self.enabled and (key := self._lists_key(fields)) and key not in self._repeats:
+            self._count_repeats(key, fields)  # the first model list of this window
+        return written
 
     # ---------------------------------------------------------------- checkpoints
 

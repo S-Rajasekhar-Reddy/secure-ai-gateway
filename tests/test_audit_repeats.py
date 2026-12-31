@@ -1,4 +1,5 @@
-"""Refusals that come in floods: the first per client address or tenant and minute is written, the rest are counted."""
+"""Refusals and model lists that come in floods: the first per client address or tenant and minute is written, the rest are
+counted."""
 import asyncio
 import json
 import logging
@@ -206,6 +207,68 @@ def test_counts_that_cant_be_written_are_kept(tmp_path, monkeypatch, caplog):
     assert verify(tmp_path)[0] == 0
 
 
+def lists(tmp_path):
+    return [e for e in events(tmp_path) if e["event"] == "requests.repeated"]
+
+
+def test_model_lists_are_counted_per_tenant(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="gateway.access")
+
+    async def use(gw):
+        for key, n in ((KEY_A, 4), (KEY_B, 2), (KEY_A, 1)):
+            for i in range(n):  # wherever they come from
+                r = await gw.call(address=f"198.51.100.{i}", headers={"authorization": f"Bearer {key}"})
+                assert r.status_code == 200 and r.json()["data"]
+        await gw.call(headers=BAD)
+        assert (await gw.call("POST", CHAT, headers={"authorization": f"Bearer {KEY_A}"}, json=chat())).status_code == 200
+    run(cfg_with(tmp_path), use)
+    assert names(tmp_path) == ["request.completed"] * 2 + ["auth.denied"] + ["request.completed"] * 2 + ["requests.repeated"] * 2
+    assert [(e["tenant"], e["count"]) for e in lists(tmp_path)] == [("team-a", 4), ("team-b", 1)]
+    for e in lists(tmp_path):
+        assert (e["decision"], e["reason"], e["paths"]) == ("allow", "repeated_model_lists", {"/v1/models": e["count"]})
+        assert "reasons" not in e and "client_ref" not in e
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway.access"]
+    assert len(lines) == 9 and sum(x.get("audit_counted", False) for x in lines) == 5
+    assert verify(tmp_path)[0] == 0
+
+
+def test_model_lists_and_429s_of_a_tenant_have_counts_of_their_own(tmp_path):
+    async def use(gw):
+        h = {"authorization": f"Bearer {KEY_A}"}
+        for _ in range(3):
+            assert (await gw.call(headers=h)).status_code == 200
+            await gw.call("POST", CHAT, headers=h, json=chat("hi", "m"))
+    run(cfg_with(tmp_path, default_limits={"requests_per_minute": 1, "tokens_per_minute": 100_000}), use)
+    assert [e["count"] for e in lists(tmp_path)] == [2] and [e["count"] for e in summaries(tmp_path)] == [1]
+
+
+def test_a_model_list_every_minute_is_written_each_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, "_REPEAT_WINDOW_S", 0.1)
+
+    async def use(gw):
+        for _ in range(2):
+            await gw.call(headers={"authorization": f"Bearer {KEY_A}"})
+            await asyncio.sleep(0.2)
+        assert gw.audit._window is None
+    run(cfg_with(tmp_path), use)
+    assert names(tmp_path) == ["request.completed"] * 2
+
+
+def test_no_model_list_goes_out_uncounted_while_events_are_lost(tmp_path, monkeypatch):
+    async def use(gw):
+        h = {"authorization": f"Bearer {KEY_A}"}
+        assert [(await gw.call(headers=h)).status_code for _ in range(2)] == [200, 200]
+        repair = break_writes(monkeypatch)
+        assert (await gw.call(headers={"authorization": f"Bearer {KEY_B}"})).status_code == 503  # the gateway learns of it
+        assert (await gw.call(headers=h)).status_code == 503
+        repair()
+        assert [(await gw.call(headers=h)).status_code for _ in range(2)] == [200, 200]
+    run(cfg_with(tmp_path), use)
+    assert names(tmp_path) == ["request.completed", "audit.recovered", "request.completed", "requests.repeated"]
+    assert [e["count"] for e in lists(tmp_path)] == [2]  # one before, one after
+    assert verify(tmp_path)[0] == 0
+
+
 def test_without_the_key_there_is_no_hash(tmp_path, monkeypatch, caplog):
     monkeypatch.delenv("AUDIT_ADDRESS_KEY")
 
@@ -227,6 +290,7 @@ def test_with_the_audit_log_off_nothing_is_counted():
     async def use(gw):
         for _ in range(3):
             assert (await gw.call(headers=BAD)).status_code == 401
+            assert (await gw.call(headers={"authorization": f"Bearer {KEY_A}"})).status_code == 200
         assert gw.audit._repeats == {} and gw.audit._window is None
     run(make_cfg(), use)
 

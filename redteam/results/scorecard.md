@@ -18,8 +18,8 @@ port, with a fake model server and in-memory rate limits.
 | D. Secrets and personal data out | 17 | 4 | 0 | 0 | 0 | 0 | 21 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
-| G. Audit and logging | 15 | 0 | 1 | 0 | 0 | 0 | 16 |
-| **Total** | 86 | 12 | 1 | 12 | 2 | 0 | 99 |
+| G. Audit and logging | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
+| **Total** | 87 | 12 | 0 | 12 | 2 | 0 | 99 |
 
 ## A. Auth
 
@@ -173,7 +173,7 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 | G13 | a phone number as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G14 | 1,000 requests with a bad key, two from each of 500 addresses | 64 addresses are told apart per minute, the others are counted together | under 128 KiB added; every request is in the log or its counts; verify_audit.py passes | under 128 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
 | G15 | 1,000 requests over a tenant's rate limit | per tenant, one refusal per minute is written, the rest are counted | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
-| G16 | 1,000 model lists with a valid key | requests per minute | under 64 KiB added | over 64 KiB added | FINDING |
+| G16 | 1,000 model lists with a valid key, which have no rate limit | per tenant, one model list per minute is written, the rest are counted | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
 
 ## Known gaps and findings
 
@@ -189,4 +189,3 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data, nor logged. The chat policy can't simply be reused: redacting an address would break the tool that sends the email. MCP needs a policy setting of its own, per server or tool, which isn't designed yet
 - **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged. MCP needs a policy setting of its own first (see F13). The tool rules still decide what an agent that follows such instructions can call
-- **G16** (FINDING): GET /v1/models has no rate limit, and each call adds an audit event, so any tenant can fill the volume

@@ -128,7 +128,7 @@ the disconnect runs on.
 | Information disclosure | Backend details leaking (server headers, stack traces) | Response header allow-list; upstream 5xx/401/403 → generic 502 | v0.1 headers; errors phase 4 |
 | Denial of service | Huge bodies, request floods, token-heavy prompts | Body limit; per-tenant requests/min and tokens/min; `max_tokens` default and cap | v0.1 body limit; limits phase 4 |
 | Denial of service | Floods with invalid keys (no tenant to limit) | Per-IP limits at the ingress (Traefik middleware) | Chart option, off by default |
-| Denial of service | Filling the audit volume with refused requests, so the gateway fails closed | Repeated refusals are counted, not written one by one; alerts on free space; per-IP limits at the ingress; `on_write_error: open` | Phase 7. Open: no rotation; model lists with a valid key (G16) |
+| Denial of service | Filling the audit volume with refused requests or model lists, so the gateway fails closed | Repeated refusals and model lists are counted, not written one by one; alerts on free space; per-IP limits at the ingress; `on_write_error: open` | Phase 7. Open: no rotation |
 | Denial of service | Uploads that never finish, or trickle in | One deadline for the whole body → 408, connection closed; answers sent before the end of the body close the connection too. Not covered: headers that never finish (needs a timeout at the ingress or proxy) | Phase 7 |
 | Denial of service | Slow upstream holding connections | Connect/read timeouts → 504 | v0.1 |
 | Elevation of privilege | Tenant reaching a model or tool it shouldn't | Per-tenant model allow-list; MCP permission policies per server, method and tool | v0.1 models; MCP servers, methods and tools built in Phase 6 |
@@ -442,6 +442,10 @@ results table.
   - 64 addresses are told apart per minute; all others share one count with `client_ref: others`. IPv6 clients count per /64.
   - A count that can't be written is kept and tried again a minute later. A gateway that is killed loses up to a minute of
     counts, but not the first refusals.
+- **Model lists are counted too (31 Dec, G16).** `GET /v1/models` has no rate limit, so the same rule applies per tenant: the first
+  in a minute is written in full, the others are answered and counted, and a `requests.repeated` event (decision `allow`,
+  reason `repeated_model_lists`) has their `count`, `paths` and `since`. While events are being lost, no list is only counted: it gets the
+  503 of any other request (`on_write_error: closed`).
 - **Client addresses are only in the log as a keyed hash.** The audit log can't be edited, so an address would stay in it for
   good. Refusals without a tenant have `client_ref`: the first 16 hex digits of an HMAC-SHA256 of the address (IPv6: its /64). The
   key is in the env var `AUDIT_ADDRESS_KEY`; the chart generates it once and keeps it in a Secret. Without the
@@ -476,8 +480,7 @@ results table.
 - No rotation or retention, and in `closed` mode a full volume means 503 for everyone. Counting repeated refusals slows a flood
   down but doesn't stop the log growing: refusals from 500 addresses added 77,628 bytes in one window of a minute (G14), so
   such a flood would need about 9 days without a break to fill the chart's 1 GiB volume. The alerts are there for this.
-- Not counted but written one by one: model lists with a valid key, which have no rate limit (G16), and a tenant's requests while
-  the rate limiter is down (503).
+- Not counted but written one by one: a tenant's requests while the rate limiter is down (503).
 - An unlucky caller behind the same address as a flood is only counted too; the access log has its requests.
 
 ### 3. MCP proxy with permission policies (built and deployed 30 Dec)
@@ -688,9 +691,12 @@ There were then 85 pass/fail cases: 69 blocked, 14 known gaps and 2 findings (C0
 | D19, D20 (new) | A mention of a private key's `BEGIN` line no longer stops a stream; a key after it is still caught |
 | D21 (new known gap) | The price of D20: a key in short numbered lines gets out in a stream |
 | F13, F14 | Stay known gaps, with a new reason: MCP needs a policy setting of its own |
-| G16 (new finding) | Model lists with a valid key have no rate limit and add an audit event each. Not decided yet |
+| G16 (new finding) | Model lists with a valid key have no rate limit and add an audit event each. Decided and fixed in session 5 |
 
-There are now 99 pass/fail cases: 86 blocked, 12 known gaps and 1 finding (G16).
+There were then 99 pass/fail cases: 86 blocked, 12 known gaps and 1 finding (G16).
+
+**Session 5 (31 Dec):** G16 is fixed: model lists are counted per tenant and minute. Of 99 pass/fail cases, 87
+are blocked and 12 are known gaps.
 
 **Triage rule:** a case that gets past a control is a finding. Each finding is fixed in phase 7, with the case staying
 as a regression test, or recorded as a known gap with a reason and a phase. A known gap is never shown as blocked, and

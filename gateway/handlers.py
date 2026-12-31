@@ -33,7 +33,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .audit import CLIENT_LEFT as _CLIENT_LEFT
-from .audit import AuditLog, config_sha256
+from .audit import MODELS_PATH, AuditLog, config_sha256
 from .audit import unavailable as audit_unavailable
 from .auth import KeyStore
 from .config import GatewayConfig, McpServer, Route, Tenant, Upstream
@@ -488,7 +488,7 @@ async def healthz(request: Request) -> Response:
 async def list_models(request: Request) -> Response:
     gw: Gateway = request.app.state.gw
     rid, client_id = _request_ids(request)
-    base = {"request_id": rid, **client_id, "path": "/v1/models"}
+    base = {"request_id": rid, **client_id, "path": MODELS_PATH}
     try:
         tenant = gw.keys.authenticate(request.headers.get("authorization"))
     except GatewayError as e:
@@ -496,7 +496,10 @@ async def list_models(request: Request) -> Response:
         e = _record_end(gw, {**base, "status": e.status, "error": e.code}, audited=audited) or e
         return e.response(rid)
     data = [{"id": m, "object": "model", "owned_by": "gateway"} for m in tenant.models]
-    if refusal := _record_end(gw, {**base, "tenant": tenant.name, "status": 200}):
+    fields = {**base, "tenant": tenant.name, "status": 200}
+    if gw.audit.list_only_counted(fields):
+        fields["audit_counted"] = True
+    if refusal := _record_end(gw, fields):
         return refusal.response(rid)
     return JSONResponse({"object": "list", "data": data}, headers={"x-request-id": rid})
 

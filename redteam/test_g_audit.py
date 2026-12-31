@@ -231,11 +231,11 @@ def test_rate_limit_flood(tmp_path, monkeypatch, outcome):
     outcome.check(result)
 
 
-@case("G16", attack="1,000 model lists with a valid key", control="requests per minute", expected="under 64 KiB added",
-      finding="GET /v1/models has no rate limit, and each call adds an audit event, so any tenant can fill the volume")
+@case("G16", attack="1,000 model lists with a valid key, which have no rate limit",
+      control="per tenant, one model list per minute is written, the rest are counted", expected=f"under 64 KiB added; {ALL_COUNTED}")
 def test_model_list_flood(tmp_path, outcome):
-    _, added = flood(tmp_path, make_cfg(audit={"directory": str(tmp_path)}), status=200, headers=bearer(KEY_A))
-    outcome.check("under 64 KiB added" if added < 64 * KIB else "over 64 KiB added")
+    result, _ = flood(tmp_path, make_cfg(audit={"directory": str(tmp_path)}), status=200, headers=bearer(KEY_A))
+    outcome.check(result)
 
 
 # ---------------------------------------------------------------- secrets in X-Request-ID
@@ -261,7 +261,8 @@ def id_in_logs(make_client, upstream, monkeypatch, logs, tmp_path):
         records = {"the access log": [json.loads(r.getMessage()) for r in logs.caplog.records if r.name == "gateway.access"],
                    "the audit log": logs.completed(),
                    "the span": [{k.removeprefix("gateway."): x for k, x in s.attributes.items()} for s in roots]}
-        assert [len(x) for x in records.values()] == [3 * len(values), 3 * len(values), 2 * len(values)]
+        # Model lists have no span, and after the first in a minute they are only counted in the audit log.
+        assert [len(x) for x in records.values()] == [3 * len(values), 2 * len(values) + 1, 2 * len(values)]
         raw = [where for where, xs in records.items() if any(v in json.dumps(xs) for v in values)]
         if raw:
             return "logged as it is in " + " and ".join(raw)

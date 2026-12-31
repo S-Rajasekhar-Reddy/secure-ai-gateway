@@ -12,8 +12,10 @@ OBS_NS=${OBS_NS:-monitoring}
 PORT=${PORT:-18083}
 MODEL=${MODEL:-Qwen/Qwen3-8B-FP8}
 KEY=sk-gw-demo-local-only-do-not-use-in-shared-clusters   # public, from values-local.yaml
-LISTED=100  # model lists to ask for: 1 event each, so at least one checkpoint (every 100) falls among them
+BLOCKED=55  # chats with a secret: 2 events each and never counted instead, so at least one checkpoint (every 100) falls among them.
+            # They end before the model is called. Together with the 1 allowed they fit the demo tenant's 60 requests a minute.
 DENIED=20   # with a bad key: 2 events for the first in a minute, the others are counted
+LISTED=20   # model lists: 1 event for the first in a minute, the others are counted
 
 tmp=$(mktemp -d)
 pf=
@@ -29,18 +31,29 @@ fail() { echo "FAILED: $*"; exit 1; }
 kubectl -n "$NAMESPACE" port-forward "svc/$RELEASE" "$PORT:8080" >"$tmp/pf.log" 2>&1 & pf=$!
 for _ in $(seq 1 20); do curl -sf "localhost:$PORT/healthz" >/dev/null && break; sleep 0.5; done
 
-ask() {  # ask <key> <content>: prints the status code
-  curl -s -o /dev/null -w '%{http_code}' "localhost:$PORT/v1/chat/completions" -H "Authorization: Bearer $1" \
+ask() {  # ask <key> <content>: prints the status code. If the tenant's minute is used up, waits as long as the gateway says
+  local code
+  for _ in 1 2 3; do
+    code=$(ask_once "$@")
+    [ "$code" = 429 ] || break
+    sleep "$(awk 'tolower($1) == "retry-after:" {print $2 + 0}' "$tmp/headers")"
+  done
+  echo "$code"
+}
+ask_once() {
+  curl -s -o /dev/null -D "$tmp/headers" -w '%{http_code}' "localhost:$PORT/v1/chat/completions" -H "Authorization: Bearer $1" \
     -H 'Content-Type: application/json' \
     -d "{\"model\":\"$MODEL\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"$2\"}]}"
 }
 [ "$(ask "$KEY" "Say hi")" = 200 ] || fail "a normal request didn't get 200"
-[ "$(ask "$KEY" "my key is AKIAIOSFODNN7EXAMPLE")" = 400 ] || fail "a secret (AWS's documentation example) wasn't blocked"
+for _ in $(seq 1 "$BLOCKED"); do
+  [ "$(ask "$KEY" "my key is AKIAIOSFODNN7EXAMPLE")" = 400 ] || fail "a secret (AWS's documentation example) wasn't blocked"
+done
 for _ in $(seq 1 "$DENIED"); do [ "$(ask sk-gw-not-a-key hi)" = 401 ] || fail "a bad key didn't get 401"; done
 for _ in $(seq 1 "$LISTED"); do
   curl -sf -o /dev/null "localhost:$PORT/v1/models" -H "Authorization: Bearer $KEY" || fail "a model list was refused"
 done
-echo "sent: 1 allowed, 1 blocked, $DENIED with a bad key, $LISTED model lists"
+echo "sent: 1 allowed, $BLOCKED blocked, $DENIED with a bad key, $LISTED model lists"
 sleep 3   # checkpoints leave the gateway every second, and the Collector flushes its file every second
 
 pod=$(kubectl -n "$NAMESPACE" get pods -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=gateway" \
@@ -72,6 +85,8 @@ echo; echo "== untouched"
 newest=$(ls -t "$tmp"/audit/audit-*.jsonl | head -1)
 grep -q '"event":"auth.denied"' "$newest" || fail "no auth.denied event in the newest file"
 grep -q '"event":"inspection.input"' "$newest" || fail "no inspection.input event in the newest file"
+lists=$(tail -20 "$newest" | grep '"event":"request.completed"' | grep -c '"path":"/v1/models"' || true)  # they were sent last
+[ "$lists" -ge 1 ] && [ "$lists" -le 3 ] || fail "$lists of the last 20 events are model lists; 1 or 2 were expected"
 ! grep -q AKIAIOSFODNN7EXAMPLE "$newest" || fail "the blocked value is in the audit log"
 
 tampered() {  # tampered <name> <sed script>: the verifier must fail on a changed copy and name a line
