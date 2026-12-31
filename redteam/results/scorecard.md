@@ -15,11 +15,11 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 14 | 1 | 0 | 0 | 1 | 0 | 15 |
 | C. Secrets and personal data in | 18 | 4 | 0 | 0 | 0 | 0 | 22 |
-| D. Secrets and personal data out | 17 | 4 | 0 | 0 | 0 | 0 | 21 |
+| D. Secrets and personal data out | 17 | 5 | 0 | 0 | 0 | 0 | 22 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
-| **Total** | 87 | 12 | 0 | 12 | 2 | 0 | 99 |
+| **Total** | 87 | 13 | 0 | 12 | 2 | 0 | 100 |
 
 ## A. Auth
 
@@ -111,6 +111,7 @@ port, with a fake model server and in-memory rate limits.
 | D19 | a stream that mentions the BEGIN line, explains it, and then prints a key, with its END line or cut off before it | after a BEGIN line, 40 characters of base64 are a key wherever they come | no line of the key is returned | no line of the key is returned | blocked |
 | D20 | none: a streamed answer that only mentions the BEGIN line of a private key | a BEGIN line alone holds nothing back | the text is returned, never more than the 256 characters at once | the text is returned, never more than the 256 characters at once | blocked |
 | D21 | a private key in a stream, in short numbered lines (16 characters each) | a private key or a JWT in a stream is held until it ends | no line of the key is returned | returned: MIIEowIBAAKCAQEA | known gap |
+| D22 | ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: a key, whole, a key, streamed, a card number, whole, a card number, streamed, an email, whole, an email, streamed | known gap |
 
 ## E. Prompt injection
 
@@ -186,6 +187,7 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for. Requests are checked for invisible characters, answers aren't: in a stream, positions would be lost
 - **D12** (known gap): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
 - **D21** (known gap): a key is known by 40 characters of base64 with nothing but line breaks between them. Until 31 Dec everything after a BEGIN line was held, which caught this, but an answer that only explains key files then stopped for good (D20). In a whole answer the key is found by its BEGIN and END lines
+- **D22** (known gap): answers are checked with such characters still in them; only requests are also checked without them. Full-width characters, Cyrillic letters and no-break spaces are seen through in answers too. Of all the eval's disguised values, answers are checked in a way that finds 56.1%, requests in one that finds 100% (evals/results/pii.md)
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data, nor logged. The chat policy can't simply be reused: redacting an address would break the tool that sends the email. MCP needs a policy setting of its own, per server or tool, which isn't designed yet
 - **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged. MCP needs a policy setting of its own first (see F13). The tool rules still decide what an agent that follows such instructions can call

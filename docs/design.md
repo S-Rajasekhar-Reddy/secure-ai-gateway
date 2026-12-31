@@ -295,7 +295,8 @@ tenants:
   the 40 glued `sk-` keys of no known kind. 40 look-alikes are flagged, all of them names made to fit the rule, such as
   `task-proj-...-V2`; before, none was.
 - Disguised values, a third set (2,000 values with invisible, full-width or look-alike characters or no-break spaces; 360
-  harmless texts with such characters): recall 16.2% before, 100% now. In a stream, where invisible characters stay in, 56.1%.
+  harmless texts with such characters): recall 16.2% before, 100% now. That is for requests. In answers, whole or streamed,
+  characters that aren't shown stay in: 56.1% (red-team D22).
   Two harmless texts are flagged, rows of exactly four 4-digit numbers two spaces apart; before, 39 were, because columns of
   numbers were taken for Aadhaar numbers. Aadhaar and card numbers with double spaces now count only if they stand alone.
 - An Aadhaar-shaped number in digits of another script crashed the detector (the request got a 500). It doesn't any more.
@@ -695,8 +696,9 @@ There were then 85 pass/fail cases: 69 blocked, 14 known gaps and 2 findings (C0
 
 There were then 99 pass/fail cases: 86 blocked, 12 known gaps and 1 finding (G16).
 
-**Session 5 (31 Dec):** G16 is fixed: model lists are counted per tenant and minute. Of 99 pass/fail cases, 87
-are blocked and 12 are known gaps.
+**Session 5 (31 Dec):** G16 is fixed: model lists are counted per tenant and minute. D22 is a new known gap: characters that aren't
+shown hide a value in an answer, whole or streamed (only requests are also checked without them). There are now 100 pass/fail cases:
+87 blocked, 13 known gaps and no findings.
 
 **Triage rule:** a case that gets past a control is a finding. Each finding is fixed in phase 7, with the case staying
 as a regression test, or recorded as a known gap with a reason and a phase. A known gap is never shown as blocked, and

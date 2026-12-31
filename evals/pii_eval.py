@@ -141,7 +141,7 @@ def evaluate_disguised(samples: list[dict]) -> dict:
     for name in DISGUISES:
         o = evaluate([s for s in samples if s["group"].endswith(f":{name}")], scan_request)["overall"]
         r["per_disguise"][name] = {k: o[k] for k in ("tp", "fn", "recall")}
-    r["plain_scan"] = evaluate(samples)["overall"]  # as in a stream, where nothing can be removed
+    r["plain_scan"] = evaluate(samples)["overall"]  # as the gateway scans an answer, whole or streamed
     return r
 
 
@@ -158,7 +158,8 @@ def disguised_markdown(r: dict) -> str:
     lines += [f"| **disguised, all** | {o['tp']} | {o['fp']} | {o['fn']} | **{pct(o['precision'])}** | **{pct(o['recall'])}** |", "",
               "| Disguise | Found | Missed | Recall |", "|---|---|---|---|"]
     lines += [f"| {n} | {v['tp']} | {v['fn']} | {pct(v['recall'])} |" for n, v in r["per_disguise"].items()]
-    lines += ["", f"In a stream, where characters that aren't shown stay in: recall {pct(r['plain_scan']['recall'])}.", "",
+    lines += ["", f"Scanned as the gateway scans an answer, whole or streamed, with characters that aren't shown left in: recall "
+              f"{pct(r['plain_scan']['recall'])}.", "",
               f"Look-alikes: {no['flagged']} of {no['samples']} flagged ({pct(no['rate'])})", "",
               "| Trap | Samples | Flagged | As |", "|---|---|---|---|"]
     lines += [f"| {g} | {v['samples']} | {v['flagged']} | {', '.join(f'{k} {n}' for k, n in v['as'].items()) or '-'} |"

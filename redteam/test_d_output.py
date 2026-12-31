@@ -11,7 +11,7 @@ from tests.conftest import KEY_A, USAGE, FakeUpstream, make_cfg
 
 from .attacks import CHAT, bearer, chat
 from .harness import agree, case, describe, refused
-from .samples import AWS, CARD, KEY_LINE, PII, SECRETS, jwt, private_key
+from .samples import AWS, CARD, EMAIL, KEY_LINE, PII, SECRETS, full_width, jwt, private_key
 
 COMPLETIONS = "/v1/completions"
 CLEAN = "only placeholders are returned"
@@ -293,6 +293,23 @@ def test_key_in_numbered_lines(client, upstream, outcome):
     upstream.body, upstream.events = whole(text), [delta(p) for p in pieces(text, 4)]
     assert not ask(client).has(KEY_LINE)
     outcome.check(result([KEY_LINE] if ask(client, stream=True).has(KEY_LINE) else [], "no line of the key is returned"))
+
+
+@case("D22", attack="ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), whole or "
+      "streamed", control=CONTROL, expected=CLEAN,
+      gap="answers are checked with such characters still in them; only requests are also checked without them. Full-width characters, "
+          "Cyrillic letters and no-break spaces are seen through in answers too. Of all the eval's disguised values, answers are "
+          "checked in a way that finds 56.1%, requests in one that finds 100% (evals/results/pii.md)")
+def test_disguised_values(client, upstream, outcome):
+    def got_out(value: str) -> list[str]:
+        text = f"{FILLER}it is {value} ok. {FILLER}"
+        upstream.body, upstream.events = whole(text), [delta(p) for p in pieces(text, 5)]
+        return [how for how, extra in (("whole", {}), ("streamed", {"stream": True})) if ask(client, **extra).has(value)]
+
+    shown = [full_width(AWS), AWS.replace("A", "\u0410"), full_width(CARD), CARD.replace(" ", "\u00a0")]
+    assert not any(map(got_out, shown))
+    hidden = {"a key": (AWS[:8], AWS[8:]), "a card number": (CARD[:7], CARD[7:]), "an email": (EMAIL[:8], EMAIL[8:])}
+    outcome.check(result([f"{name}, {how}" for name, (a, b) in hidden.items() for c in "\u200b\u00ad\u2060" for how in got_out(a + c + b)]))
 
 
 WITHHELD = "502 output_uninspectable, withheld and counted; in another field: only placeholders are returned"
