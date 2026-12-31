@@ -29,7 +29,7 @@ The image's tag is the git commit. Uncommitted changes get a tag of their own, s
 
 `make deploy` uses [values-local.yaml](../charts/secure-ai-gateway/values-local.yaml), which is for one laptop:
 
-- **Its API keys are public**, because they are in this repo. For anything else, make your own with `python -m gateway.keys new`: it
+- **Its API keys are public**, because they are in this repo. For anything else, make your own with `.venv/bin/python -m gateway.keys new`: it
   prints a key once, and the hash that goes into `config.tenants`.
 - It sends traces and audit checkpoints to an OpenTelemetry Collector, and has a tenant rule for an MCP test server. Both are optional:
 
@@ -136,6 +136,8 @@ proxy:
 - **List only the proxies.** Whoever has one of these addresses can claim to be any client. On k3s a whole pod network, as in the example,
   includes every pod on that node; the proxy's own address is better if it is stable.
 - The chart refuses `*`, `/0` and anything that isn't an address: with `*`, the client could choose its own address.
+- Behind k3s's built-in load balancer the client's address may already be lost before the ingress sees it. Check what the access log shows before
+  you rely on it, or on the chart's limit per client address.
 - Write a network with its first address (`10.42.0.0/24`, not `10.42.0.7/24`), or it matches nothing.
 
 ## How long streams are held back
@@ -225,7 +227,7 @@ file and a new chain.
 
 ```bash
 cp config/gateway.example.yaml config/gateway.yaml   # git-ignored
-python -m gateway.keys new                           # prints a key once, and its hash for the config
+.venv/bin/python -m gateway.keys new                 # prints a key once, and its hash for the config
 kubectl port-forward svc/vllm 8000:8000 &            # P1's vLLM, or any OpenAI-compatible server
 # in config/gateway.yaml set base_url: http://localhost:8000
 make run                                             # serves on 127.0.0.1:8080
