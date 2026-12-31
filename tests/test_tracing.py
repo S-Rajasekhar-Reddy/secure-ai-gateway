@@ -12,6 +12,7 @@ import pytest
 from opentelemetry import trace as ot
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.exporter.otlp.proto.http import trace_exporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 from starlette.testclient import TestClient
@@ -368,6 +369,13 @@ def test_dead_collector_does_not_affect_requests(upstream, monkeypatch, collecto
     monkeypatch.setattr(tracing, "_EXPORT_TIMEOUT_S", 30.0)   # worse than real: only the shutdown cap can help
     monkeypatch.setattr(tracing, "_SHUTDOWN_TIMEOUT_S", 0.5)
     monkeypatch.setenv("OTEL_BSP_SCHEDULE_DELAY", "20")       # export while requests are running
+    exporters, before = [], set(threading.enumerate())
+
+    class Exporter(trace_exporter.OTLPSpanExporter):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            exporters.append(self)
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", Exporter)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         if collector == "hangs":
@@ -383,3 +391,9 @@ def test_dead_collector_does_not_affect_requests(upstream, monkeypatch, collecto
             t0 = time.perf_counter()
         assert slowest < 0.5
         assert time.perf_counter() - t0 < 2.0  # shutdown gave up at its cap
+    # A gateway that gives up ends its process; here the exporter would go on trying, and log into the tests after this one.
+    [exporter] = exporters
+    exporter.shutdown()
+    for thread in set(threading.enumerate()) - before:
+        thread.join(5)
+        assert not thread.is_alive(), thread.name
