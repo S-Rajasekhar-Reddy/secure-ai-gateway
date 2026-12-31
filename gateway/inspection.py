@@ -3,7 +3,8 @@ the model, then redact, block or just count them according to the tenant's polic
 for prompt injection (flag or block).
 
 Only text is scanned: chat `content` strings and `text` parts, and completion `prompt` strings. Image
-parts, tool-call arguments and token-id prompts are not (known gap, see docs/design.md). Injection is
+parts, tool-call arguments and token-id prompts are not (known gap, see docs/design.md). Every other kind of
+content part is refused, because the model server may read text from it. Injection is
 scored only on text from users and tools (and completion prompts): system/developer messages come from
 the tenant's own application, assistant turns from the model.
 """
@@ -64,11 +65,45 @@ def _text_slots(body: dict) -> Iterator[tuple[object, object, str | None]]:
                 yield prompt, i, None
 
 
+def _refuse_unknown_content(body: dict) -> None:
+    """Raise a 400 for message content that is neither text, nor a list of `text` and `image_url` parts. vLLM 0.33.0 also
+    reads text from plain strings in the list, from parts of type refusal, thinking, input_text, output_text and
+    tool_reference, and with a `uuid` from other fields of a part than its type says."""
+    messages = body.get("messages")
+    for i, msg in enumerate(messages if isinstance(messages, list) else []):
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if content is None or isinstance(content, str):
+            continue
+        what, parts = None, content
+        if not isinstance(content, list):
+            what, parts = "content that is neither a string nor a list", []
+        for part in parts:
+            typ = part.get("type") if isinstance(part, dict) else None
+            if not isinstance(part, dict):
+                what = "a content part that is not an object"
+            elif not isinstance(typ, str):
+                what = "a content part without a type"
+            elif typ not in ("text", "image_url"):
+                what = f"a content part of type {typ[:40]!r}"
+            elif typ == "text" and (not isinstance(part.get("text"), str) or "uuid" in part):
+                what = "a content part of type 'text' whose text is not a string, or that has a 'uuid'"
+            elif typ == "image_url" and "image_url" not in part:
+                what = "a content part of type 'image_url' without an 'image_url'"
+            if what:
+                break
+        if what:  # the type goes to the caller only: it can hold anything, so it isn't logged
+            raise GatewayError(400, "unsupported_content_part", f"messages[{i}] has {what}. Supported: 'text' and "
+                               "'image_url' parts, or a string.")
+
+
 def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 0.5) -> InputReport:
-    """Scan the request's text in place. Raises GatewayError(400) if a category whose action is `block`
-    is found (content_blocked for secrets/PII, prompt_injection_suspected for injection); otherwise
+    """Scan the request's text in place. Raises GatewayError(400) if there is content it can't read
+    (unsupported_content_part), or if a category whose action is `block` is found (content_blocked for secrets/PII, prompt_injection_suspected for injection); otherwise
     redacts (`redact`) or only counts (`flag`). Errors never include matched values or rule names."""
     report = InputReport()
+    if all(policy.action(c) == "off" for c in ("secrets", "pii", "injection")):
+        return report
+    _refuse_unknown_content(body)
     slots = []
     score_injection = policy.action("injection") != "off"
     for container, key, role in _text_slots(body):

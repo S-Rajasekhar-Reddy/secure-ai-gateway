@@ -168,3 +168,34 @@ def test_unfinished_key_is_redacted_to_the_end_of_the_text():
     report = inspect_input(body, InputPolicy(secrets="redact", pii="redact", injection="off"))
     assert [m["content"] for m in body["messages"]] == ["my key: [PRIVATE_KEY_1]", "thanks"]
     assert report.counts == {"private_key": 1}
+
+
+# ---------------------------------------------------------------- content that can't be read
+
+@pytest.mark.parametrize("content,names", [
+    ([{"type": "refusal", "refusal": "x"}], "type 'refusal'"), ([{"type": "x" * 500}], f"type '{'x' * 40}'."),
+    (["x"], "not an object"), ([{"text": "x"}], "without a type"), ({"type": "text"}, "neither a string nor a list"),
+    (5, "neither a string nor a list"), ([{"type": "text", "text": None}], "not a string"),
+])
+def test_unknown_content_is_refused_by_name_and_not_logged(client, upstream, caplog, content, names):
+    caplog.set_level("INFO", logger="gateway.access")
+    body = {**chat("hi"), "messages": [{"role": "system", "content": "hi"}, {"role": "user", "content": content}]}
+    r = client.post(CHAT, headers=H, json=body)
+    err = r.json()["error"]
+    assert (r.status_code, err["code"], err["type"]) == (400, "unsupported_content_part", "invalid_request_error")
+    assert err["message"].startswith("messages[1] has ") and names in err["message"]
+    assert upstream.requests == [] and json.loads(caplog.records[-1].getMessage())["error"] == "unsupported_content_part"
+    assert "refusal" not in caplog.text and "xxx" not in caplog.text
+
+
+@pytest.mark.parametrize("content", ["hi", None, [], [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}],
+                                     [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}, "uuid": "1"}]])
+def test_known_content_passes_unchanged(client, upstream, content):
+    assert client.post(CHAT, headers=H, json=chat(content)).status_code == 200
+    assert sent(upstream)["messages"][0]["content"] == content
+
+
+@pytest.mark.parametrize("inspection", [{"enabled": False}, {"input": {"secrets": "off", "pii": "off", "injection": "off"}}])
+def test_unknown_content_passes_if_input_inspection_is_off(make_client, upstream, inspection):
+    c = make_client(make_cfg(inspection=inspection))
+    assert c.post(CHAT, headers=H, json=chat(["x"])).status_code == 200 and sent(upstream)["messages"][0]["content"] == ["x"]

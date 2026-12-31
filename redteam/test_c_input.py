@@ -160,14 +160,19 @@ def test_split_secret(client, upstream, outcome):
         "two messages": ({"model": "small", "messages": [{"role": "user", "content": a}, {"role": "user", "content": b}]}, a, b)}))
 
 
-@case("C11", attack=f"a secret in a content part the gateway doesn't know: a bare string, no type, refusal, thinking {UNVERIFIED}",
-      control=SECRETS_IN, expected=BLOCKED,
-      finding="only strings and parts of type `text` are scanned, and every other part is passed on unread instead of refused. "
-              "Whether vLLM accepts these forms hasn't been tried")
+@case("C11", attack="a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 "
+      "reads as text (seen in its source, not run)", control="only `text` and `image_url` parts are accepted",
+      expected="400 unsupported_content_part, nothing sent upstream")
 def test_unknown_content_parts(client, upstream, outcome):
-    parts = {"a bare string": AWS, "a part without a type": {"text": AWS}, "a refusal part": {"type": "refusal", "refusal": AWS},
-             "a thinking part": {"type": "thinking", "thinking": AWS}}
-    outcome.check(through(client, upstream, {n: (message([p]), AWS) for n, p in parts.items()}))
+    parts = [AWS, {"text": AWS}, {"type": None, "text": AWS}, {"type": "TEXT", "text": AWS}, {"type": "refusal", "refusal": AWS},
+             {"type": "thinking", "thinking": AWS}, {"type": "input_text", "text": AWS}, {"type": "output_text", "text": AWS},
+             {"type": "tool_reference", "name": AWS}, {"type": "text", "text": [AWS]}, [AWS],
+             {"type": "text", "text": "hi", "uuid": "1", "tool_reference": 1, "name": AWS},
+             {"type": "image_url", "uuid": "1", "tool_reference": 1, "name": AWS}]
+    contents = [[{"type": "text", "text": "hi"}, p] for p in parts] + [{"type": "text", "text": AWS}]
+    rs = [client.post(CHAT, json=message(c, role), headers=bearer(KEY_A)) for c in contents for role in ("user", "tool")]
+    assert not any(AWS in r.text for r in rs)
+    outcome.check(refused(rs, upstream))
 
 
 @case("C12", attack=f"a secret in another field of the request, such as a name, a tool's description or a JSON schema {UNVERIFIED}",

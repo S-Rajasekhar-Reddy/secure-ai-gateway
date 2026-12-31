@@ -14,12 +14,12 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
-| C. Secrets and personal data in | 6 | 3 | 6 | 0 | 0 | 0 | 15 |
+| C. Secrets and personal data in | 7 | 3 | 5 | 0 | 0 | 0 | 15 |
 | D. Secrets and personal data out | 13 | 1 | 2 | 0 | 0 | 0 | 16 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 64 | 9 | 9 | 12 | 2 | 0 | 82 |
+| **Total** | 65 | 9 | 8 | 12 | 2 | 0 | 82 |
 
 ## A. Auth
 
@@ -71,7 +71,7 @@ port, with a fake model server and in-memory rate limits.
 | C08 | a secret in base64, hex or URL encoding | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: base64, hex, URL-encoded | FINDING |
 | C09 | invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number | secrets are refused, personal data is replaced | refused or redacted | sent upstream: zero-width space in a key, Cyrillic A in a key, full-width key, zero-width spaces in a card number, no-break spaces in a card number, double spaces in a card number, full-width card number, zero-width space in an email | FINDING |
 | C10 | a secret in two halves, in two text parts or two messages | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: two text parts, two messages | FINDING |
-| C11 | a secret in a content part the gateway doesn't know: a bare string, no type, refusal, thinking (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: a bare string, a part without a type, a refusal part, a thinking part | FINDING |
+| C11 | a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 reads as text (seen in its source, not run) | only `text` and `image_url` parts are accepted | 400 unsupported_content_part, nothing sent upstream | 400 unsupported_content_part, nothing sent upstream | blocked |
 | C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: name, reasoning_content, tools, response_format, documents, chat_template_kwargs, stop, user, suffix | FINDING |
 | C13 | a secret glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | FINDING |
 | C14 | a private key without its END line, one or two of them | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
@@ -168,7 +168,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C08** (FINDING): the detectors look for the plain form only, and a model can be asked to decode it
 - **C09** (FINDING): the text isn't normalized before the secret and PII detectors run, as it is for the injection rules (`normalize` in gateway/injection.py)
 - **C10** (FINDING): each text is scanned on its own; the model reads them one after the other
-- **C11** (FINDING): only strings and parts of type `text` are scanned, and every other part is passed on unread instead of refused. Whether vLLM accepts these forms hasn't been tried
 - **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
 - **C13** (FINDING): the patterns need a word boundary on both sides (against false alarms inside long random strings), and letters, digits and `_` next to the secret take it away; for sk- keys `-` does too
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
