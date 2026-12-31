@@ -2,7 +2,8 @@
 
 Non-streamed responses are scanned whole. Streamed responses are scanned per choice and per text field
 with a holdback window: text is released only once it is `holdback` characters behind the newest text,
-and never in the middle of a finding, so a value split across chunks is still caught. Block uses the
+and never in the middle of a finding, so a value split across chunks is still caught. A private key or a JWT can be
+longer than that, so it is held from its beginning to its end. Block uses the
 OpenAI convention: the choice ends with finish_reason "content_filter" and its text stops.
 
 Scanned fields: chat `content`, `reasoning_content` / `reasoning` (thinking models), completion `text`.
@@ -11,13 +12,15 @@ Tool-call arguments are not scanned (known gap, as on the input side).
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 from .config import DirectionPolicy
-from .detectors import SECRETS, Finding, _PEM_BEGIN, _PEM_END, redact, scan
+from .detectors import SECRETS, Finding, _PEM_BEGIN, _PEM_END, open_secret, redact, scan
 
 TEXT_FIELDS = ("content", "reasoning_content", "reasoning")
-_HOLD_MAX = 65_536  # a held private-key block longer than this is released as one redacted finding
+_HOLD_MAX = 65_536  # a held private key or JWT longer than this is released as one redacted finding
+_END_OVERLAP = 64   # searched again with every chunk, to catch an END line split across chunks
 
 
 def scan_output(text: str, final: bool) -> list[Finding]:
@@ -99,33 +102,32 @@ def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
 # ---------------------------------------------------------------- streamed
 
 class _TextStream:
-    """One choice's text field: holds back the newest `holdback` characters."""
+    """One choice's text field: holds back the newest `holdback` characters, and a private key or JWT that has begun
+    until it ends."""
 
     def __init__(self, policy: DirectionPolicy, holdback: int, numbering: dict, report: OutputReport) -> None:
         self.policy, self.holdback, self.numbering, self.report = policy, holdback, numbering, report
         self.pending = ""
         self.blocked = False
-        self._key_open = False  # a private-key BEGIN is being held and its END hasn't arrived
-        self._in_key = False    # a key outgrew the hold limit: its placeholder is out, drop text until END
+        self._held_until: re.Pattern[str] | None = None     # the end of the secret that `pending` starts with
+        self._dropped_until: re.Pattern[str] | None = None  # a secret outgrew the hold limit: its placeholder is out,
+                                                            # and its text is dropped until this
 
     def push(self, delta: str) -> str:
-        before = len(self.pending)
+        new = max(0, len(self.pending) - _END_OVERLAP)
         self.pending += delta
-        if self._in_key:
-            m = _PEM_END.search(self.pending, max(0, before - 64))
+        if self._dropped_until:
+            m = self._dropped_until.search(self.pending, new)
             if m is None:
-                self.pending = self.pending[-64:]  # keep only enough to catch an END split across chunks
+                self.pending = self.pending[-_END_OVERLAP:]
                 return ""
-            self.pending, self._in_key = self.pending[m.end():], False
-        if self._key_open and len(self.pending) <= _HOLD_MAX:
-            # Fast path: only look for the END marker in the new text (plus enough overlap to catch a
-            # marker split across chunks). Rescanning everything per chunk is quadratic.
-            if not _PEM_END.search(self.pending, max(0, before - 64)):
-                return ""
+            self.pending, self._dropped_until = self.pending[m.end():], None
+        if self._held_until and len(self.pending) <= _HOLD_MAX and not self._held_until.search(self.pending, new):
+            return ""  # only the new text was searched: rescanning everything per chunk is quadratic
         return self._release(final=False)
 
     def flush(self) -> str:
-        if self._in_key:
+        if self._dropped_until:
             self.pending = ""
             return ""
         return self._release(final=True) if self.pending else ""
@@ -138,18 +140,17 @@ class _TextStream:
             for f in found:
                 if f.start < cut < f.end:
                     cut = f.start            # never release part of a finding
-            m = None
-            for m in _PEM_BEGIN.finditer(text):
-                pass
-            self._key_open = False
-            if m is not None and m.start() < cut and not _PEM_END.search(text, m.end()):
-                if len(text) - m.start() <= _HOLD_MAX:
-                    cut = m.start()          # a private key has started: hold until its END arrives
-                    self._key_open = True
+            self._held_until = None
+            begun = open_secret(text) if self.policy.action(SECRETS) != "off" else None
+            if begun and begun[1] <= cut:  # equal: a JWT may already be a finding, but it can still go on
+                typ, start, end = begun
+                if len(text) - start <= _HOLD_MAX:
+                    cut, self._held_until = start, end
                 else:
-                    found.append(Finding("private_key", SECRETS, m.start(), len(text)))
+                    found = [f for f in found if f.end <= start] + [Finding(typ, SECRETS, start, len(text))]
                     cut = len(text)
-                    self._in_key = True      # the rest of this key will be dropped as it arrives
+                    if self.policy.action(SECRETS) != "flag":
+                        self._dropped_until = end
         done = [f for f in found if f.end <= cut]
         if not done and cut == 0:
             return ""

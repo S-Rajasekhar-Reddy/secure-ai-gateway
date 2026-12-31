@@ -81,7 +81,7 @@ def _jwt_ok(token: str) -> bool:
     head = token.split(".", 1)[0]
     try:
         obj = json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))
-    except (binascii.Error, ValueError, UnicodeDecodeError):
+    except (binascii.Error, ValueError, RecursionError):
         return False
     return isinstance(obj, dict) and "alg" in obj
 
@@ -97,14 +97,18 @@ def _digits(s: str) -> str:
 _NB = r"(?<![A-Za-z0-9_])"   # not preceded by a word character
 _NA = r"(?![A-Za-z0-9_])"    # not followed by one
 
+_JWT_BEGIN = re.compile(_NB + r"eyJ")  # base64url of `{"`
+
 _DETECTORS: list[tuple[str, str, re.Pattern[str] | None, object]] = [
     ("private_key", SECRETS, None, None),  # spans come from _pem_spans (a lazy .*? regex is quadratic)
     ("aws_access_key", SECRETS, re.compile(_NB + r"(?:AKIA|ASIA)[A-Z0-9]{16}" + _NA), None),
     ("github_token", SECRETS, re.compile(
         _NB + r"(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})" + _NA), None),
     ("api_key", SECRETS, re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}" + _NA), None),
+    # header.payload is enough: the payload is readable claims, and a careless verifier accepts a token without a
+    # signature. Possessive, so a run is read once however it ends.
     ("jwt", SECRETS, re.compile(
-        _NB + r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}" + _NA), _jwt_ok),
+        _JWT_BEGIN.pattern + r"[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+(?:\.[A-Za-z0-9_-]++)?+"), _jwt_ok),
     ("email", PII, re.compile(  # start only at the start of a run, or long runs go quadratic
         r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}" + _NA), None),
     # Separators: space, dash or dot. A separator then a digit may not touch the match (so a trailing
@@ -125,6 +129,23 @@ _DETECTORS: list[tuple[str, str, re.Pattern[str] | None, object]] = [
 
 _PEM_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 _PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+
+
+_JWT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-."
+_JWT_END = re.compile(r"(?=[^A-Za-z0-9_.-])")  # the end of a token, not part of it
+
+
+def open_secret(text: str) -> tuple[str, int, re.Pattern[str]] | None:
+    """(type, start, pattern of its end) of a secret that has begun in `text` and may go on after it, for streams: a
+    private key without its END line, or an `eyJ` whose token reaches the end of the text."""
+    m = None
+    for m in _PEM_BEGIN.finditer(text):
+        pass
+    if m is not None and not _PEM_END.search(text, m.end()):
+        return "private_key", m.start(), _PEM_END
+    if m := _JWT_BEGIN.search(text, len(text.rstrip(_JWT_CHARS))):
+        return "jwt", m.start(), _JWT_END
+    return None
 
 
 def _pem_spans(text: str) -> list[tuple[int, int]]:

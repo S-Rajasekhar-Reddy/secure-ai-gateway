@@ -15,11 +15,11 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
 | C. Secrets and personal data in | 4 | 3 | 7 | 0 | 0 | 0 | 14 |
-| D. Secrets and personal data out | 8 | 1 | 4 | 0 | 0 | 0 | 13 |
+| D. Secrets and personal data out | 10 | 1 | 3 | 0 | 0 | 0 | 14 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 57 | 9 | 12 | 12 | 2 | 0 | 78 |
+| **Total** | 59 | 9 | 11 | 12 | 2 | 0 | 79 |
 
 ## A. Auth
 
@@ -90,9 +90,10 @@ port, with a fake model server and in-memory rate limits.
 | D08 | ask for a card number with a space, dash or dot between all digits or groups | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
 | D09 | a secret in the arguments of a tool call the model makes, whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: whole, streamed | known gap |
 | D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | FINDING |
-| D11 | a JWT longer than the 256 characters held back, in a stream | streams are held back 256 characters, so that a split value is seen whole | only placeholders are returned | returned: the whole token | FINDING |
+| D11 | a JWT longer than the 256 characters held back, in a stream; whole, without a signature, or cut off before it | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | FINDING |
 | D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped | the event is passed on | FINDING |
+| D14 | a JWT longer than the 64 KiB hold limit; two choices streamed in turns, each with a long JWT | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 
 ## E. Prompt injection
 
@@ -170,7 +171,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C14** (FINDING): the input check needs BEGIN and END. The output check already treats a BEGIN without an END as a key (`scan_output` in gateway/output_filter.py)
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
 - **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
-- **D11** (FINDING): a JWT is recognised only once its third part has started, and by then the text before the last 256 characters has been sent; the rest no longer looks like a JWT. Tokens with a few claims are longer than that. Whole answers are not affected. A private key has the same problem and is held from its first line on; a JWT would need the same
 - **D12** (FINDING): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
 - **D13** (FINDING): `StreamFilter.process` (gateway/output_filter.py) passes an event it can't parse on as it is. It takes a model server that sends broken events: the text a model writes can't cause it
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it

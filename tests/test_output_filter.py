@@ -1,7 +1,10 @@
+import base64
 import json
+import time
 
 import pytest
 
+from gateway import output_filter
 from gateway.config import DirectionPolicy
 from gateway.handlers import _UsageTap
 from gateway.output_filter import StreamFilter, inspect_response, scan_output
@@ -168,6 +171,55 @@ def test_scan_output_final_flags_unterminated_key_only_at_the_end():
     text = "x " + PEM[:200]
     assert scan_output(text, final=False) == []
     assert [f.type for f in scan_output(text, final=True)] == ["private_key"]
+
+
+# ---------------------------------------------------------------- JWTs in streams
+
+def token(claims=60, signature=342):
+    head, payload = (base64.urlsafe_b64encode(json.dumps(x).encode()).decode().rstrip("=")
+                     for x in ({"alg": "RS256"}, {"sub": "jane", "roles": ["admin"] * claims}))
+    return f"{head}.{payload}" + (f".{'s' * signature}" if signature else "")
+
+
+@pytest.mark.parametrize("size", [1, 5, 64, 5000])
+@pytest.mark.parametrize("signature", [0, 342])
+def test_long_jwt_is_held_until_it_ends(size, signature):
+    events, f, _ = run(chunks(f"t: {token(signature=signature)}, then a@b.io", size))
+    assert text_of(events) == "t: [JWT_1], then [EMAIL_1]"
+    assert f.report.counts == {"jwt": 1, "email": 1}
+
+
+def test_jwt_cut_off_in_its_payload_is_redacted():
+    events, _, _ = run(chunks("t: " + token(signature=0)[:-50], 16))
+    assert text_of(events) == "t: [JWT_1]"
+
+
+@pytest.mark.parametrize("text", ["eyJhbGciOiJIUzI1NiJ9", "it starts with eyJ and " + "goes on " * 40,
+                                  "eyJ" + "a" * 900 + " is no token", "eyJhbGciOi.eyJzdWIi. " + "x " * 200])
+def test_other_text_that_starts_like_a_jwt_passes(text):
+    events, f, _ = run(chunks(text, 7))
+    assert text_of(events) == text and not f.report.counts
+
+
+def test_jwt_longer_than_the_hold_limit_never_leaks(monkeypatch):
+    monkeypatch.setattr(output_filter, "_HOLD_MAX", 2_000)
+    events, f, _ = run(chunks(f"t: {token(1000)} then a@b.io", 4))
+    assert text_of(events) == "t: [JWT_1] then [EMAIL_1]" and f.report.counts == {"jwt": 1, "email": 1}
+
+
+@pytest.mark.parametrize("action", ["flag", "off"])
+def test_nothing_is_dropped_past_the_hold_limit_unless_secrets_are_redacted(monkeypatch, action):
+    monkeypatch.setattr(output_filter, "_HOLD_MAX", 2_000)
+    for secret in (token(1000), "-----BEGIN PRIVATE KEY-----\n" + "A" * 6000 + "\n-----END PRIVATE KEY-----"):
+        text = f"t: {secret} then"
+        events, f, _ = run(chunks(text, 50), policy=DirectionPolicy(secrets=action, pii="redact"))
+        assert text_of(events) == text and bool(f.report.counts) == (action == "flag")
+
+
+def test_open_jwt_is_cheap_to_hold():
+    t = time.perf_counter()
+    events, _, _ = run(chunks(token(3000), 4), holdback=256)
+    assert time.perf_counter() - t < 0.5 and text_of(events) == "[JWT_1]"
 
 
 # ---------------------------------------------------------------- through the gateway

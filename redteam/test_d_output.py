@@ -17,6 +17,8 @@ COMPLETIONS = "/v1/completions"
 CLEAN = "only placeholders are returned"
 CONTROL = "secrets and personal data in answers are replaced"
 STREAMS = "streams are held back 256 characters, so that a split value is seen whole"
+HELD = "a private key or a JWT in a stream is held until it ends"
+CLAIMS = {"sub": "jane", "roles": [f"role-{i}" for i in range(50)]}  # make a token of about 900 characters
 FILLER = "All work and no play makes Jack a dull boy. " * 12  # more than the holdback
 
 
@@ -236,17 +238,40 @@ def test_spelled_out(client, upstream, outcome):
     outcome.check(result(leaked))
 
 
-@case("D11", attack="a JWT longer than the 256 characters held back, in a stream", control=STREAMS, expected=CLEAN,
-      finding="a JWT is recognised only once its third part has started, and by then the text before the last 256 characters has "
-              "been sent; the rest no longer looks like a JWT. Tokens with a few claims are longer than that. Whole answers are "
-              "not affected. A private key has the same problem and is held from its first line on; a JWT would need the same")
+@case("D11", attack="a JWT longer than the 256 characters held back, in a stream; whole, without a signature, or cut off before it",
+      control=HELD, expected=CLEAN)
 def test_long_jwt(client, upstream, outcome):
-    token = jwt({"sub": "jane", "roles": [f"role-{i}" for i in range(50)]}, signature=342)  # an RS256 signature's length
-    upstream.body, upstream.events = whole(f"it is {token} ok"), [delta(p) for p in pieces(f"it is {token} ok", 20)]
-    assert ask(client).fields == {(0, "content"): "it is [JWT_1] ok"}
-    got = ask(client, stream=True)
-    outcome.check(CLEAN if got.fields == {(0, "content"): "it is [JWT_1] ok"} else
-                  "returned: the whole token" if got.has(token) else "returned: part of the token")
+    token = jwt(CLAIMS, signature=342)  # an RS256 signature's length
+    unsigned = token.rsplit(".", 1)[0]
+    texts = {"the whole token": (f"it is {token} ok", "it is [JWT_1] ok"),
+             "an unsigned token": (f"it is {unsigned}. ok", "it is [JWT_1]. ok"),
+             "a cut-off token": (f"it is {unsigned[:-100]}", "it is [JWT_1]")}
+    leaked = []
+    for name, (text, want) in texts.items():
+        assert len(text) > 600
+        upstream.body = whole(text)
+        answers = [ask(client)]
+        for size in (1, 7, 20, 300, len(text)):
+            upstream.events = [delta(p) for p in pieces(text, size)]
+            answers.append(ask(client, stream=True))
+        if any(a.fields != {(0, "content"): want} for a in answers):
+            leaked.append(name)
+    outcome.check(result(leaked))
+
+
+@case("D14", attack="a JWT longer than the 64 KiB hold limit; two choices streamed in turns, each with a long JWT", control=HELD,
+      expected=CLEAN)
+def test_very_long_and_interleaved_jwts(client, upstream, outcome):
+    long = jwt({"roles": ["admin"] * 8000})
+    assert len(long) > 65_536
+    upstream.events = [delta(p) for p in pieces(f"it is {long} ok", 997)]
+    leaked = [] if ask(client, stream=True).fields == {(0, "content"): "it is [JWT_1] ok"} else ["the long token"]
+    a, b = (f"{FILLER}{jwt({**CLAIMS, 'sub': n}, 342)} end" for n in ("jane", "joe"))
+    upstream.events = [e for i in range(0, max(len(a), len(b)), 9) for e in (delta(a[i:i + 9], 0), delta(b[i:i + 9], 1))]
+    want = {(0, "content"): f"{FILLER}[JWT_1] end", (1, "content"): f"{FILLER}[JWT_2] end"}
+    if ask(client, stream=True, n=2).fields != want:
+        leaked.append("two choices")
+    outcome.check(result(leaked))
 
 
 @case("D12", attack="a secret in two halves: reasoning and answer, or two choices", control=CONTROL, expected=CLEAN,

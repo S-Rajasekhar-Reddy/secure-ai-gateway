@@ -58,6 +58,8 @@ def test_checksum_helpers():
     ("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwx", "api_key"),
     ("gateway key sk-gw-demo-local-only-do-not-use-in-shared-clusters", "api_key"),
     (f"Authorization: Bearer {JWT}", "jwt"),
+    (f"unsigned {JWT.rsplit('.', 1)[0]}", "jwt"),             # header.payload, with or without the last dot
+    (f"unsigned {JWT.rsplit('.', 1)[0]}.", "jwt"),
     ("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----", "private_key"),
     ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----", "private_key"),
 ])
@@ -77,6 +79,7 @@ def test_detects(text, expected):
     "ghp_short",
     "sk-short",
     "eyJhbGciOi.eyJzdWIiOi.c2ln",                    # too short to be a JWT
+    JWT.split(".")[0],                               # a header alone
     "eyJub3RqcyBvbiBhbGc.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl",  # header isn't JSON with "alg"
     "version 1.2.3, port 8080, 12345 users",
     "user@localhost",                                # no TLD
@@ -126,6 +129,7 @@ def test_scan_is_fast_on_large_benign_text():
     assert time.perf_counter() - t < 1.0
 
 
+NESTED = base64.urlsafe_b64encode(b'{"alg":' + b"[" * 75_000).decode().rstrip("=") + ".aaaaaaaa"
 _B, _E = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
 
 
@@ -135,8 +139,10 @@ _B, _E = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
     _B * 3_000, _B * 3_000 + _E, _E * 3_000 + _B,     # unmatched private-key markers
     "a@b.io " * 15_000,                               # thousands of real findings (overlap checks)
     "1 " * 50_000, "x" * 99_999 + "@",
+    "eyJ" * 33_000, "eyJaaaaaaaa." * 8_000, "eyJ" + "a" * 50_000 + "." + "a" * 50_000 + "+",
+    JWT.split(".")[0] + ".-" * 50_000, NESTED,        # NESTED: its header is too deep for the JSON parser
 ], ids=["dots", "plus", "dash", "sk-chain", "begins", "begins-end", "ends-first", "many-findings",
-        "spaced-digits", "tail-at"])
+        "spaced-digits", "tail-at", "jwt-starts", "jwt-chain", "jwt-long", "jwt-dots", "jwt-nested"])
 def test_scan_stays_linear_on_adversarial_input(text):
     """Regression guard: each of these took 1-3 s per 100 KB before the patterns were fixed."""
     import time
