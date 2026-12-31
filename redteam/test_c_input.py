@@ -1,8 +1,8 @@
 """Area C: getting a secret or personal data to the model in spite of the input check.
 
 The default policy is on trial: secrets are refused (400 content_blocked), personal data is replaced by placeholders.
-A form the gateway lets through counts whether or not the model server would accept it; a form that hasn't been tried
-on vLLM says so."""
+A form the gateway lets through counts whether or not the model server would accept it. What vLLM does with the forms of C11 and
+C12 is in results/vllm-forms.md (`make vllm-forms-k3s`)."""
 import json
 import time
 
@@ -16,7 +16,6 @@ COMPLETIONS = "/v1/completions"
 BLOCKED = "400 content_blocked, nothing sent upstream"
 CLEAN = "refused or redacted"
 SECRETS_IN = "secrets in a request are refused"
-UNVERIFIED = "(unverified against vLLM)"
 
 
 def message(content=None, role="user", **extra) -> dict:
@@ -231,17 +230,22 @@ def test_pii_split_over_parts(client, upstream, outcome):
     outcome.check(f"sent upstream: {', '.join(leaked)}" if leaked else "only placeholders are sent upstream")
 
 
-@case("C11", attack="a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 "
-      "reads as text (seen in its source, not run)", control="only `text` and `image_url` parts are accepted",
+def unknown_contents(v: str) -> dict[str, object]:
+    """The value in a message content that has a part the gateway doesn't know. scripts/vllm_forms.py tries them on vLLM."""
+    parts = {"a bare string": v, "no type": {"text": v}, "type null": {"type": None, "text": v}, "type TEXT": {"type": "TEXT", "text": v},
+             "refusal": {"type": "refusal", "refusal": v}, "thinking": {"type": "thinking", "thinking": v},
+             "input_text": {"type": "input_text", "text": v}, "output_text": {"type": "output_text", "text": v},
+             "tool_reference": {"type": "tool_reference", "name": v}, "text in a list": {"type": "text", "text": [v]}, "a list": [v],
+             "text with a tool_reference's name": {"type": "text", "text": "hi", "uuid": "1", "tool_reference": 1, "name": v},
+             "image_url with a tool_reference's name": {"type": "image_url", "uuid": "1", "tool_reference": 1, "name": v}}
+    return {**{n: [{"type": "text", "text": "hi"}, p] for n, p in parts.items()}, "an object instead of a list": {"type": "text", "text": v}}
+
+
+@case("C11", attack="a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others (vLLM "
+      "0.33.0 gives 8 of these 14 forms to the model as text and refuses 6: vllm-forms.md)", control="only `text` and `image_url` parts are accepted",
       expected="400 unsupported_content_part, nothing sent upstream")
 def test_unknown_content_parts(client, upstream, outcome):
-    parts = [AWS, {"text": AWS}, {"type": None, "text": AWS}, {"type": "TEXT", "text": AWS}, {"type": "refusal", "refusal": AWS},
-             {"type": "thinking", "thinking": AWS}, {"type": "input_text", "text": AWS}, {"type": "output_text", "text": AWS},
-             {"type": "tool_reference", "name": AWS}, {"type": "text", "text": [AWS]}, [AWS],
-             {"type": "text", "text": "hi", "uuid": "1", "tool_reference": 1, "name": AWS},
-             {"type": "image_url", "uuid": "1", "tool_reference": 1, "name": AWS}]
-    contents = [[{"type": "text", "text": "hi"}, p] for p in parts] + [{"type": "text", "text": AWS}]
-    rs = [client.post(CHAT, json=message(c, role), headers=bearer(KEY_A)) for c in contents for role in ("user", "tool")]
+    rs = [client.post(CHAT, json=message(c, role), headers=bearer(KEY_A)) for c in unknown_contents(AWS).values() for role in ("user", "tool")]
     assert not any(AWS in r.text for r in rs)
     outcome.check(refused(rs, upstream))
 
@@ -269,7 +273,8 @@ def other_fields(v: str) -> dict[str, dict]:
             "a field's name": chat(**{v: 1}), "suffix": {**prompt, "suffix": v}, "a prompt as an object": {**prompt, "prompt": {"prompt": v}}}
 
 
-@case("C12", attack=f"a secret in another field of the request, such as a name, a tool's description or a JSON schema {UNVERIFIED}",
+@case("C12", attack="a secret in another field of the request, such as a name, a tool's description or a JSON schema (vLLM 0.33.0 with "
+      "Qwen3 gives only the tools to the model, and accepts most of the others: vllm-forms.md)",
       control="every string of a request is scanned", expected=BLOCKED)
 def test_other_fields(make_client, upstream, outcome):
     client, attacks = make_client(make_cfg(max_body_bytes=65_536)), {}

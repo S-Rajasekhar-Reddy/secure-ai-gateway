@@ -457,8 +457,12 @@ results table.
   - The address is that of the connection. `X-Forwarded-For` is ignored, because any caller can send it, so behind
     an ingress or a NAT all clients share one address and one count.
 - **Alerts:** where the Prometheus Operator's API exists (or `audit.alerts.enabled=true`), the chart adds a `PrometheusRule` with
-  two alerts: less than 20% of the audit volume free, and less than 10% of a node's disk free. The second is there because
-  k3s's local-path volumes are directories on the node's disk; whether the kubelet reports usage for them is not checked yet.
+  two alerts: less than 20% of the audit volume free, and less than 10% of a node's disk free. The second is for storage
+  that reports nothing about its volumes.
+  - **On k3s's local-path both alerts watch the node's disk** (checked 31 Dec). A volume there is a directory on that disk. The kubelet
+    does report usage for it, but the numbers are those of the whole disk (here 1 TB, 79% free), so the first alert fires at 20%
+    free and the second at 10%. Nothing enforces the claim's 1 GiB, and no alert says that the log has outgrown it.
+  - k3s reports every volume twice (jobs `kubelet` and `apiserver`), so the first alert takes the minimum per claim.
 - **If an event can't be written** (`on_write_error: closed`, the default) the caller gets 503
   `audit_unavailable`, including in place of a non-streamed answer the model has already given. A stream has
   already been sent when its last event is written, so that one request gets through; the next ones are
@@ -480,7 +484,8 @@ results table.
   verifier reports the lines a checkpoint proves are missing.
 - No rotation or retention, and in `closed` mode a full volume means 503 for everyone. Counting repeated refusals slows a flood
   down but doesn't stop the log growing: refusals from 500 addresses added 77,628 bytes in one window of a minute (G14), so
-  such a flood would need about 9 days without a break to fill the chart's 1 GiB volume. The alerts are there for this.
+  such a flood would need about 9 days without a break to write 1 GiB, the size of the chart's volume. On storage that enforces the
+  size, the volume is then full. On local-path the log keeps growing until the node's disk is full, which stops more than the gateway.
 - Not counted but written one by one: a tenant's requests while the rate limiter is down (503).
 - An unlucky caller behind the same address as a flood is only counted too; the access log has its requests.
 
@@ -663,8 +668,10 @@ in area E and 2 measured values. The scorecard has every case. Two findings of s
 - G03, a secret sent as `X-Request-ID`: only a UUID or a ULID is logged as it is, see step 1. Patterns or the phase 5
   detectors would miss every secret format nobody thought of (G11 and G12 are two they miss).
 
-Forms that haven't been tried on vLLM say "(unverified against vLLM)" in their row (C12), or that they were only seen in its
-source (C11).
+**Tried on vLLM (31 Dec, `make vllm-forms-k3s`, `redteam/results/vllm-forms.md`):** vLLM 0.33.0 with Qwen3-8B, asked directly, gives the
+text of 8 of C11's 14 forms to the model and refuses the other 6. Of C12's 26 fields, only the three in `tools` reach the model, and only with
+`tool_choice: none`, because P1's vLLM runs without a tool parser; 18 others are accepted without reaching it, and 5 are
+refused. Another model's chat template may use more of them, so the gateway goes on scanning them all.
 
 **Triage of session 2's findings (Sai, 31 Dec):**
 
@@ -696,7 +703,7 @@ There were then 85 pass/fail cases: 69 blocked, 14 known gaps and 2 findings (C0
 
 There were then 99 pass/fail cases: 86 blocked, 12 known gaps and 1 finding (G16).
 
-**Session 5 (31 Dec):** G16 is fixed: model lists are counted per tenant and minute. D22 is a new known gap: characters that aren't
+**Session 5 (31 Dec):** C11 and C12 were tried on vLLM (see above). G16 is fixed: model lists are counted per tenant and minute. D22 is a new known gap: characters that aren't
 shown hide a value in an answer, whole or streamed (only requests are also checked without them). There are now 100 pass/fail cases:
 87 blocked, 13 known gaps and no findings.
 

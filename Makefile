@@ -1,4 +1,4 @@
-.PHONY: install lock lock-check test redteam eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test \
+.PHONY: install lock lock-check test redteam eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
 
@@ -115,6 +115,9 @@ mcp-check-k3s:  ## MCP tool rules on the deployed gateway, with their audit even
 
 lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/lockdown-test.sh $${MODE:-on}
+
+vllm-forms-k3s:  ## Which request forms of C11 and C12 vLLM itself accepts; writes redteam/results/vllm-forms.md
+	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) $(PY) scripts/vllm_forms.py
 
 # Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring). The Collector
 # also writes the gateway's audit checkpoints to its own volume.
