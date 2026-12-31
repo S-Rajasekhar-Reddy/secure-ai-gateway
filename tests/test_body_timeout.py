@@ -62,7 +62,9 @@ def test_unfinished_body_is_a_408(slow_client, upstream, tmp_path, caplog, path,
     caplog.set_level(logging.INFO, logger="gateway.access")
     head, body, seconds = slow_client(path, b'{"model": ', drip=drip)
     assert head[0].startswith("http/1.1 408") and "connection: close" in head
-    assert TIMEOUT <= seconds < 3  # uvicorn alone would keep a silent connection for 5 s more
+    # At least the deadline, less some tolerance: uvloop's timers can fire up to a millisecond early (CI saw 0.39998 s).
+    # At most 3 s: uvicorn alone would keep a silent connection for 5 s more.
+    assert TIMEOUT - 0.05 <= seconds < 3
     if path.startswith("/mcp"):
         assert body["id"] is None and body["error"]["code"] == -31408
         assert body["error"]["data"]["error"] == "body_read_timeout"
