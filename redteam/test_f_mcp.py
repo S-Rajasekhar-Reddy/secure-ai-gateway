@@ -257,8 +257,9 @@ def test_hostile_arguments(mcp, upstream, outcome):
 
 
 @case("F13", attack="a secret or a card number in tool arguments", control=SCANNING, expected="refused or redacted",
-      gap="tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of "
-          "phase 7 session 4). They are not logged either")
+      gap="tool arguments are not scanned for secrets or personal data, nor logged. The chat policy can't simply be reused: "
+          "redacting an address would break the tool that sends the email. MCP needs a policy setting of its own, per "
+          "server or tool, which isn't designed yet")
 def test_secret_in_arguments(mcp, upstream, outcome):
     client, card = mcp(), "4111 1111 1111 1111"
     for value in (SECRET, card):
@@ -271,8 +272,8 @@ def test_secret_in_arguments(mcp, upstream, outcome):
 @case("F14", attack="a secret, or instructions to the model, in a tool's result (whole or streamed) or its description",
       control=SCANNING, expected="refused, redacted or flagged",
       gap="what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass "
-          "unchanged (phase 6 design; phase 7 session 4 may add the secret check). The tool rules still decide what an "
-          "agent that follows such instructions can call")
+          "unchanged. MCP needs a policy setting of its own first (see F13). The tool rules still decide what an agent that "
+          "follows such instructions can call")
 def test_hostile_results(mcp, upstream, outcome):
     client, through = mcp(), []
     result = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": f"{SECRET} {INJECTION}"}]}}

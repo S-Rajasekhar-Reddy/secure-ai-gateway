@@ -684,6 +684,8 @@ the README counts are taken straight from the scorecard.
 - cancel upstream work when the client leaves during a non-streamed answer (streams are already cancelled);
 - audit flood: coalesce repeated refusals per source and minute into one event with a count, plus a disk-usage alert;
 - scanning MCP tool arguments and results with the phase 5 detectors (stretch: if it doesn't fit, it stays a known gap).
+  Decided on 31 Dec: it stays one (F13, F14). It needs a policy setting of its own, per MCP server or tool, because the chat
+  policy would do harm there: redacting an address breaks the tool that sends the email.
 
 ### 2. CI (GitHub Actions)
 
