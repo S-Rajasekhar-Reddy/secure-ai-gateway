@@ -425,8 +425,12 @@ results table.
   `chain.checkpoint` (chain id, seq, hash) as an OpenTelemetry log record to the Collector, whose file
   exporter appends it to a file on the Collector's own volume in `monitoring`. The gateway pod can't mount or
   change that volume. The exporter needs `append: true`: by default it empties its file at every start.
-  Checkpoints are sent in the background; those sent while the Collector is down are lost, and requests are
-  unaffected.
+  Checkpoints are sent in the background, so requests are unaffected if the Collector is down.
+  **The newest one is sent again until the Collector has taken it** (since 31 Dec, `gateway/checkpoints.py`): after 1, 2, 4 ... 60
+  seconds, and once more at shutdown, even if nothing was written since. Before, a gateway that started together with the Collector
+  could end up with a log without any checkpoint. Only the newest is kept, because it stands for all lines before it. If the
+  Collector stays away for the 3 seconds a shutdown may take, that checkpoint is lost: the gateway logs which lines only the chain
+  covers, and the verifier says the same.
 - **Where it goes:** the directory in `audit.directory` (the chart mounts a volume there, keeps its claim on
   uninstall, and refuses more than one replica while the audit log is on), with an optional copy in the container log (`copy_to_log`). Off when no directory is set; on in
   values-local.
@@ -477,6 +481,7 @@ results table.
 **Known limits**
 - Lines after the last checkpoint are covered by the chain only: whoever controls the file can cut or rewrite
   them unnoticed until the next one.
+- A checkpoint counts as delivered when the Collector answers with a success. If it then can't write its file, the gateway doesn't know.
 - Checkpoints prove what the gateway sent. Someone who takes over the running gateway can write false events
   from then on, and any pod that can reach the Collector can add false checkpoints (these make the
   verifier fail, they can't make it pass). Earlier checkpoints can't be changed from the gateway.
@@ -709,7 +714,7 @@ shown hide a value in an answer, whole or streamed (only requests are also check
 
 **On k3s (31 Dec, revision 9, image 8c9e0a5):** all six live checks passed, with the three new refusals among them, and Prometheus has loaded
 both alerts. One file of the audit log has no checkpoint: the gateway and the Collector had started within seconds of each other after a reboot, and a
-lost checkpoint isn't sent again at shutdown if nothing was written since.
+lost checkpoint wasn't sent again at shutdown if nothing was written since. Fixed in session 6; that file stays without one.
 
 **Triage rule:** a case that gets past a control is a finding. Each finding is fixed in phase 7, with the case staying
 as a regression test, or recorded as a known gap with a reason and a phase. A known gap is never shown as blocked, and

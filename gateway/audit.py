@@ -9,8 +9,8 @@ one, and a line cut short by a crash is never continued.
 
 The chain alone can't show that its end was cut off, or that the whole file was rewritten. Checkpoints
 (chain id, seq, hash) therefore go to a second place through the OpenTelemetry Collector, which writes them
-to a volume the gateway can't reach. They are sent in the background: if the Collector is down they are
-lost, and requests are unaffected.
+to a volume the gateway can't reach. They are sent in the background, so requests are unaffected if the Collector
+is down; the newest one is sent again until the Collector has taken it (checkpoints.py).
 
 Rules (docs/design.md, phase 6):
   - Events hold ids, names from the gateway's own config (and MCP's own method names), codes, counts and
@@ -36,7 +36,6 @@ import logging
 import os
 import re
 import socket
-import time
 import uuid
 from collections import Counter
 from collections.abc import Mapping
@@ -44,10 +43,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from . import __version__
+from .checkpoints import Checkpoints
 from .client_ref import client_ref, group
 from .config import AuditSettings, GatewayConfig
 from .errors import GatewayError
-from .tracing import shutdown_in_background
 
 log = logging.getLogger("gateway.error")
 copylog = logging.getLogger("gateway.audit")
@@ -56,8 +55,6 @@ SCHEMA_VERSION = 1
 NO_PREVIOUS = "0" * 64  # `prev` of a chain's first line
 MODELS_PATH = "/v1/models"
 CLIENT_LEFT = "client_disconnected"  # `outcome` when the client left before its response had been relayed
-_EXPORT_TIMEOUT_S = 2.0
-_CHECKPOINT_DELAY_MS = 1000
 _REPEAT_WINDOW_S = 60.0
 _MAX_ADDRESSES = 64          # told apart per window; all others share one count, so a botnet can't fill the log either
 _OTHERS = "others"
@@ -146,8 +143,7 @@ class AuditLog:
         self._prev = NO_PREVIOUS
         self._lost = 0            # events that couldn't be written since the last good write
         self._stopped = False
-        self._provider = None
-        self._logger = None
+        self._checkpoints: Checkpoints | None = None
         self._checkpointed = -1   # seq of the last checkpoint
         self._address_key: bytes | None = None
         self._repeats: dict[tuple[str, str], _Repeats] = {}
@@ -190,8 +186,8 @@ class AuditLog:
             self._checkpoint()
             os.close(self._fd)
             self._fd = None
-        if self._provider is not None:
-            await shutdown_in_background(self._provider, "audit checkpoints")
+        if self._checkpoints is not None:
+            await self._checkpoints.stop()
 
     def _open(self) -> None:
         chain = uuid.uuid4().hex
@@ -408,35 +404,15 @@ class AuditLog:
 
     def _start_checkpoints(self) -> None:
         endpoint = self._settings.checkpoint_otlp_endpoint
-        if self._exporter is None and endpoint is None:
-            return
-        from opentelemetry.sdk.logs import LoggerProvider
-        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor, SimpleLogRecordProcessor
-        from opentelemetry.sdk.resources import Resource
-        if self._exporter is not None:
-            processor = SimpleLogRecordProcessor(self._exporter)
-        else:
-            from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
-            processor = BatchLogRecordProcessor(
-                OTLPLogExporter(endpoint=f"{endpoint}/v1/logs", timeout=_EXPORT_TIMEOUT_S),
-                schedule_delay_millis=_CHECKPOINT_DELAY_MS)
-        # Private to the audit log, like the tracer provider; stop() shuts it down with a time limit.
-        self._provider = LoggerProvider(
-            resource=Resource.create({"service.name": "secure-ai-gateway", "service.version": __version__}),
-            shutdown_on_exit=False)
-        self._provider.add_log_record_processor(processor)
-        self._logger = self._provider.get_logger("gateway.audit", __version__)
+        if self._exporter is not None or endpoint is not None:
+            self._checkpoints = Checkpoints(endpoint, self._exporter)
 
     def _checkpoint(self) -> None:
         seq = self._seq - 1
-        if self._logger is None or seq == self._checkpointed:
+        if self._checkpoints is None or seq == self._checkpointed:
             return
-        from opentelemetry.logs import LogRecord, SeverityNumber
         self._checkpointed = seq
-        self._logger.emit(LogRecord(
-            timestamp=time.time_ns(), severity_number=SeverityNumber.INFO, body="chain.checkpoint",
-            attributes={"audit.chain": self.chain, "audit.seq": seq, "audit.hash": self._prev,
-                        "audit.instance": self._instance}))
+        self._checkpoints.send(self.chain, seq, self._prev, self._instance)
 
 
 def _context(fields: Mapping) -> dict:
