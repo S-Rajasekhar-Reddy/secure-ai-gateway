@@ -184,7 +184,8 @@ def redacted(*texts, policy=REDACT):
 
 @pytest.mark.parametrize("texts,want,counts", [
     ((AWS[:5], AWS[5:]), ["[AWS_ACCESS_KEY_1]"] * 2, {"aws_access_key": 1}),
-    (("a", "", AWS[:5], "", AWS[5:], "b"), ["a", "", AWS[:5], "", AWS[5:], "b"], {}),  # glued to words: see the detectors
+    (("a", "", AWS[:5], "", AWS[5:], "b"), ["a", "", "[AWS_ACCESS_KEY_1]", "", "[AWS_ACCESS_KEY_1]", "b"],
+     {"aws_access_key": 1}),
     (("k ", AWS[:5], "", AWS[5:9], AWS[9:] + " a@b.io"),
      ["k ", "[AWS_ACCESS_KEY_1]", "", "[AWS_ACCESS_KEY_1]", "[AWS_ACCESS_KEY_1] [EMAIL_1]"], {"aws_access_key": 1, "email": 1}),
     # the first half is a key on its own, but the rest belongs to it

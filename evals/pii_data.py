@@ -248,6 +248,55 @@ NEGATIVE = {
 NEG_FRAMES = ["Reference {x} in the logs.", "id={x}", "{x}", "See {x} for details.", "value: {x}"]
 
 
+# ---------------------------------------------------------------- glued secrets, a set of their own (since 31 Dec)
+# Secrets next to other letters, and words and random strings that look the same. Apart from the set above, so that its
+# samples, and with them its numbers, stay comparable.
+
+def _gateway_or_vendor_key(rng):
+    prefix, n = rng.choice([("sk-gw-", 43), ("sk-proj-", 64), ("sk-ant-api03-", 95)])
+    return prefix + _alnum(rng, n, string.ascii_letters + string.digits + "-_"), True
+
+
+GLUED = {"aws_access_key": aws_access_key, "github_token": github_token, "api_key": _gateway_or_vendor_key,
+         "private_key": private_key, "jwt": jwt}
+GLUE = [("key_", ""), ("x", ""), ("my-", ""), ("", "_old"), ("prod", "_v2")]
+_SK_WORDS = ["task", "risk", "desk", "disk", "mask", "flask", "ask"]
+_WORDS = ["management", "system", "for", "teams", "review", "design", "notes", "storage", "events", "report", "of", "the"]
+
+
+def _kebab(rng, second: str = "", end: str = "") -> str:
+    return "-".join([rng.choice(_SK_WORDS), *([second] if second else []), *rng.sample(_WORDS, 6), *([end] if end else [])])
+
+
+GLUED_NEGATIVE = {
+    "sk_words": lambda rng: _kebab(rng, end=rng.choice(["", "v2", "2026"])),
+    "sk_words_vendor_prefix": lambda rng: _kebab(rng, rng.choice(["proj", "ant", "admin", "or"]), rng.choice(["", "v2"])),
+    "sk_words_vendor_prefix_capital_digit": lambda rng: _kebab(rng, rng.choice(["proj", "ant", "admin", "or"]), "V2"),
+    "base32_with_akia": lambda rng: (_alnum(rng, 60, string.ascii_uppercase + "234567") + "AKIA"
+                                     + _alnum(rng, 60, string.ascii_uppercase + "234567")),
+    "base64_10k": lambda rng: _alnum(rng, 10_000, string.ascii_letters + string.digits + "+/"),
+    "base32_10k": lambda rng: _alnum(rng, 10_000, string.ascii_uppercase + "234567"),
+    "base64url_json": lambda rng: "x_eyJ" + _alnum(rng, 40) + "." + _alnum(rng, 40),
+}
+
+
+def generate_glued(seed: int = SEED, per_type: int = 200, per_negative: int = 40) -> list[dict]:
+    rng = random.Random(seed)
+    samples = []
+    for typ, make in GLUED.items():
+        for _ in range(per_type):
+            value, (pre, post) = make(rng)[0], rng.choice(GLUE)
+            samples.append({"text": f"use {pre}{value}{post} here", "group": typ,
+                            "spans": [{"type": typ, "start": 4 + len(pre), "end": 4 + len(pre) + len(value)}]})
+    for _ in range(per_type // 5):  # an sk- key of no known kind: needs a word boundary
+        value = "sk-" + _alnum(rng, 48)
+        samples.append({"text": f"use my-{value} here", "group": "api_key:expected_miss",
+                        "spans": [{"type": "api_key", "start": 7, "end": 7 + len(value)}]})
+    for group, make in GLUED_NEGATIVE.items():
+        samples += [{"text": f"see {make(rng)} ok", "spans": [], "group": f"neg:{group}"} for _ in range(per_negative)]
+    return samples
+
+
 def _place(frame: str, kind: str, value: str) -> tuple[str, int]:
     pre, post = frame.replace("{kind}", kind).split("{x}")
     pre, post = pre.replace("{{", "{").replace("}}", "}"), post.replace("{{", "{").replace("}}", "}")

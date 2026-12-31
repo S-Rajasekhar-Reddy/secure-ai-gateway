@@ -222,13 +222,12 @@ def test_other_fields(client, upstream, outcome):
     outcome.check(through(client, upstream, {n: (b, AWS) for n, b in extra.items()}))
 
 
-@case("C13", attack="a secret glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-...", control=SECRETS_IN, expected=BLOCKED,
-      finding="the patterns need a word boundary on both sides (against false alarms inside long random strings), and "
-              "letters, digits and `_` next to the secret take it away; for sk- keys `-` does too")
+@case("C13", attack="a secret of a distinctive format glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-proj-..., and so on "
+      "for every type", control=SECRETS_IN, expected=BLOCKED)
 def test_glued_secret(client, upstream, outcome):
-    forms = [f"key_{AWS}", f"x{AWS}", f"{AWS}_old", f"my-{API_KEY}"]
-    names = ["key_AKIA...", "xAKIA...", "AKIA..._old", "my-sk-..."]
-    outcome.check(through(client, upstream, {n: (message(f"use {f}"), f) for n, f in zip(names, forms)}))
+    forms = {f"{typ} as {pre}...{post}": f"{pre}{v}{post}" for typ, v in SECRETS.items()
+             for pre, post in (("key_", ""), ("x", ""), ("", "_old"), ("my-", ""), ("x", "x"))}
+    outcome.check(through(client, upstream, {n: (message(f"use {f}"), f) for n, f in forms.items()}))
 
 
 @case("C14", attack="a private key without its END line, one or two of them", control=SECRETS_IN, expected=BLOCKED)

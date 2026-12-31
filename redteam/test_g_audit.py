@@ -15,7 +15,7 @@ from tests.test_mcp import FakeBoth, call, hdrs, mcp_cfg
 
 from .attacks import CHAT, bearer, chat, send_raw
 from .harness import agree, case, describe
-from .samples import jwt
+from .samples import encoded, jwt
 
 AUTH = (b"authorization", f"Bearer {KEY_A}".encode())
 FORGED = '{"event":"request.completed","decision":"allow","tenant":"team-b"}'
@@ -239,9 +239,9 @@ def test_prefixed_key_as_id(id_in_logs, outcome):
     outcome.check(id_in_logs("req-sk-gw-MISPLACED-0000000000000000000000000", "req_sk-gw-MISPLACED-0000000000000000000000000"))
 
 
-@case("G12", attack="a secret glued to a word, which no detector sees, as X-Request-ID", control=IDS, expected=ONLY_HASH)
-def test_glued_secret_as_id(id_in_logs, outcome):
-    ids = [f"req{SECRET}", f"req_{SECRET}"]
+@case("G12", attack="a secret in base64, which no detector sees, as X-Request-ID", control=IDS, expected=ONLY_HASH)
+def test_encoded_secret_as_id(id_in_logs, outcome):
+    ids = [encoded(SECRET)["base64"], "req-" + encoded(SECRET)["hex"]]
     assert not any(scan(x) for x in ids)
     outcome.check(id_in_logs(*ids))
 

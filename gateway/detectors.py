@@ -11,6 +11,7 @@ import binascii
 import bisect
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import accumulate
 
@@ -78,8 +79,7 @@ def _card_brand_ok(d: str) -> bool:
     return False
 
 
-def _jwt_ok(token: str) -> bool:
-    head = token.split(".", 1)[0]
+def _jwt_header_ok(head: str) -> bool:
     try:
         obj = json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))
     except (binascii.Error, ValueError, RecursionError):
@@ -92,24 +92,24 @@ def _digits(s: str) -> str:
 
 
 # ---------------------------------------------------------------- patterns
-# (type, category, regex, validator or None). Order is priority: when spans overlap, the earlier
+# (type, category, regex or a function that returns spans, validator or None). Order is priority: when spans overlap, the earlier
 # detector wins, so specific/checksummed types come before loose ones (phone last).
 
 _NB = r"(?<![A-Za-z0-9_])"   # not preceded by a word character
 _NA = r"(?![A-Za-z0-9_])"    # not followed by one
 
-_JWT_BEGIN = re.compile(_NB + r"eyJ")  # base64url of `{"`
-
-_DETECTORS: list[tuple[str, str, re.Pattern[str] | None, object]] = [
-    ("private_key", SECRETS, None, None),  # spans come from _pem_spans (a lazy .*? regex is quadratic)
-    ("aws_access_key", SECRETS, re.compile(_NB + r"(?:AKIA|ASIA)[A-Z0-9]{16}" + _NA), None),
-    ("github_token", SECRETS, re.compile(
-        _NB + r"(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})" + _NA), None),
-    ("api_key", SECRETS, re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}" + _NA), None),
-    # header.payload is enough: the payload is readable claims, and a careless verifier accepts a token without a
-    # signature. Possessive, so a run is read once however it ends.
-    ("jwt", SECRETS, re.compile(
-        _JWT_BEGIN.pattern + r"[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+(?:\.[A-Za-z0-9_-]++)?+"), _jwt_ok),
+# Secrets with a distinctive format are found next to other letters too (`key_AKIA...`, `AKIA..._old`). Personal data and
+# plain `sk-` keys need a word boundary: without it, `task-management-for-teams` has an `sk-` key in it.
+_DETECTORS: list[tuple[str, str, re.Pattern[str] | Callable[[str], list[tuple[int, int]]], object]] = [
+    ("private_key", SECRETS, lambda text: _pem_spans(text), None),
+    # Capitals or digits on both sides: a long random string, such as base32, not a key.
+    ("aws_access_key", SECRETS, re.compile(
+        r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"), None),
+    ("github_token", SECRETS, re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}+|github_pat_[A-Za-z0-9_]{82,}+"), None),
+    ("api_key", SECRETS, re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}+"), None),
+    ("api_key", SECRETS, re.compile(r"sk-(?:gw|proj|ant|svcacct|admin|or)-[A-Za-z0-9_-]{20,}+"),
+     lambda m: re.search("[0-9]", m[6:]) and re.search("[A-Z]", m)),  # or it is made of words: flask-ant-design-...
+    ("jwt", SECRETS, lambda text: _jwt_spans(text), None),
     ("email", PII, re.compile(  # start only at the start of a run, or long runs go quadratic
         r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}" + _NA), None),
     # Separators: space, dash or dot. A separator then a digit may not touch the match (so a trailing
@@ -137,6 +137,9 @@ _PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 _KEY_TEXT = re.compile(r"(?:[A-Za-z0-9+/=](?:(?:[ \t>]{0,16}+(?:[\r\n]|\\[rn])){1,4}+[ \t>]{0,16}+)?+){40}")
 
 _JWT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-."
+_JWT_HEAD = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{11,}+(?=\.[A-Za-z0-9_-]{8})")
+_JWT_REST = re.compile(r"\.[A-Za-z0-9_-]++(?:\.[A-Za-z0-9_-]++)?+")
+_JWT_TRIES = 16  # how many `eyJ` in one run of characters are looked at: each try reads the rest of the run
 _JWT_END = re.compile(r"(?=[^A-Za-z0-9_.-])")  # the end of a token, not part of it
 
 
@@ -155,8 +158,8 @@ def open_secret(text: str, limit: int) -> tuple[str, int, re.Pattern[str]] | Non
     before key text follows, but only for `limit` characters."""
     if (key := _unfinished_key(text)) and (key[1] or len(text) - key[0] <= limit):
         return "private_key", key[0], _PEM_END
-    if m := _JWT_BEGIN.search(text, len(text.rstrip(_JWT_CHARS))):
-        return "jwt", m.start(), _JWT_END
+    if (start := text.find("eyJ", len(text.rstrip(_JWT_CHARS)))) >= 0:
+        return "jwt", start, _JWT_END
     return None
 
 
@@ -176,7 +179,24 @@ def _pem_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-DETECTOR_TYPES = tuple(t for t, *_ in _DETECTORS)
+def _jwt_spans(text: str) -> list[tuple[int, int]]:
+    """JWTs, also after other characters of a token (`token_eyJ...`). header.payload is enough: the payload is readable
+    claims, and a careless verifier accepts a token without a signature."""
+    spans = []
+    for m in _JWT_HEAD.finditer(text) if "eyJ" in text else ():
+        start = m.start()
+        for _ in range(_JWT_TRIES):
+            start = text.find("eyJ", start, m.end())  # base64url of `{"`
+            if start < 0:
+                break
+            if _jwt_header_ok(text[start:m.end()]):
+                spans.append((start, _JWT_REST.match(text, m.end()).end()))
+                break
+            start += 1
+    return spans
+
+
+DETECTOR_TYPES = tuple(dict.fromkeys(t for t, *_ in _DETECTORS))
 
 
 def scan(text: str) -> list[Finding]:
@@ -184,7 +204,7 @@ def scan(text: str) -> list[Finding]:
     taken: list[Finding] = []          # kept sorted by start, non-overlapping
     starts: list[int] = []
     for typ, cat, rx, ok in _DETECTORS:
-        spans = _pem_spans(text) if rx is None else (
+        spans = rx(text) if callable(rx) else (
             m.span() for m in rx.finditer(text) if ok is None or ok(m.group(0)))
         for s, e in spans:
             i = bisect.bisect_left(starts, s)

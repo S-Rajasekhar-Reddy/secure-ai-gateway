@@ -22,7 +22,7 @@ from pathlib import Path
 
 from gateway.detectors import DETECTOR_TYPES, scan
 
-from .pii_data import SEED, generate
+from .pii_data import SEED, generate, generate_glued
 
 RESULTS = Path(__file__).parent / "results"
 
@@ -109,6 +109,26 @@ def to_markdown(r: dict, meta: dict) -> str:
     return "\n".join(lines)
 
 
+def glued_markdown(r: dict) -> str:
+    """The second set, in its own table: it isn't part of the numbers above."""
+    def pct(x):
+        return "n/a" if x is None else f"{x * 100:.1f}%"
+    lines = ["## Secrets glued to other characters (a separate set, not counted above)", "",
+             "`key_AKIA...`, `AKIA..._old` and so on; and words and random strings with the same beginnings.", "",
+             "| Type | TP | FP | FN | Precision | Recall |", "|---|---|---|---|---|---|"]
+    lines += [f"| {t} | {v['tp']} | {v['fp']} | {v['fn']} | {pct(v['precision'])} | {pct(v['recall'])} |"
+              for t, v in r["per_type"].items() if v["tp"] + v["fp"] + v["fn"]]
+    o, no, miss = r["overall"], r["negatives_overall"], r["expected_misses"]["api_key"]
+    lines += [f"| **glued, all** | {o['tp']} | {o['fp']} | {o['fn']} | **{pct(o['precision'])}** | **{pct(o['recall'])}** |", "",
+              f"{miss['samples']} of the misses are a known gap: `sk-` keys of no known kind, which need a word boundary "
+              f"({miss['detected_anyway']} detected anyway).", "",
+              f"Look-alikes: {no['flagged']} of {no['samples']} glued flagged ({pct(no['rate'])})", "",
+              "| Trap | Samples | Flagged | As |", "|---|---|---|---|"]
+    lines += [f"| {g} | {v['samples']} | {v['flagged']} | {', '.join(f'{k} {n}' for k, n in v['as'].items()) or '-'} |"
+              for g, v in r["negatives"].items()]
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-write", action="store_true")
@@ -117,6 +137,7 @@ def main() -> None:
     samples = generate(args.seed)
     scan("warm up the regexes")
     r = evaluate(samples)
+    glued = evaluate(generate_glued(args.seed))
     try:
         import subprocess
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -127,11 +148,11 @@ def main() -> None:
         commit = "unknown"
     meta = {"seed": args.seed, "samples": len(samples), "commit": commit or "unknown",
             "machine": f"{platform.machine()} {platform.python_implementation()} {platform.python_version()}"}
-    md = to_markdown(r, meta)
+    md = to_markdown(r, meta) + "\n" + glued_markdown(glued)
     print(md)
     if not args.no_write:
         RESULTS.mkdir(exist_ok=True)
-        (RESULTS / "pii.json").write_text(json.dumps({"meta": meta, **r}, indent=2) + "\n")
+        (RESULTS / "pii.json").write_text(json.dumps({"meta": meta, **r, "glued": glued}, indent=2) + "\n")
         (RESULTS / "pii.md").write_text(md)
         print(f"wrote {RESULTS / 'pii.md'} and pii.json")
 

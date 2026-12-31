@@ -1,6 +1,6 @@
 """Guards on the PII evaluation: the dataset is reproducible and well-formed, known-gap labels stay true,
 and detector quality doesn't silently regress below the measured numbers."""
-from evals.pii_data import generate
+from evals.pii_data import generate, generate_glued
 from evals.pii_eval import evaluate
 
 
@@ -23,6 +23,16 @@ def test_quality_floor_and_known_gap_labels():
     assert {g for g, v in r["negatives"].items() if v["flagged"]} == {"invoice_10_digit"}
     # A form labelled as a known gap must really be missed; if a detector starts catching it, relabel it.
     assert all(v["detected_anyway"] == 0 for v in r["expected_misses"].values())
+
+
+def test_glued_secrets_floor():
+    assert generate_glued() == generate_glued()
+    r = evaluate(generate_glued())
+    for t in ("private_key", "aws_access_key", "github_token", "jwt"):
+        assert r["per_type"][t]["recall"] == 1.0 and r["per_type"][t]["fp"] == 0
+    assert r["expected_misses"]["api_key"] == {"samples": 40, "detected_anyway": 0}
+    assert r["per_type"]["api_key"]["tp"] >= 198     # a key without a digit or a capital is missed
+    assert {g for g, v in r["negatives"].items() if v["flagged"]} == {"sk_words_vendor_prefix_capital_digit"}
 
 
 def test_injection_eval_on_committed_data():

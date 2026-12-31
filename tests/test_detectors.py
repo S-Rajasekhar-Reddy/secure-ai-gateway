@@ -94,8 +94,32 @@ def test_ignores(text):
 
 
 def test_word_boundaries():
-    assert types("xAKIAIOSFODNN7EXAMPLE") == []
+    assert types("xABCPE1234F") == types("a_9876543210") == types("ABCPE1234F_old") == []  # personal data keeps them
     assert types("41111111111111110") == []          # 17 digits, Luhn fails as a whole
+
+
+AWS, GITHUB, KEY = "AKIAIOSFODNN7EXAMPLE", "ghp_" + "a1B2" * 9, "sk-gw-" + "a1B2" * 10
+
+
+@pytest.mark.parametrize("text,value,typ", [
+    *((f"{pre}{v}{post}", v, t) for v, t in ((AWS, "aws_access_key"), (JWT, "jwt"), (KEY, "api_key"), (GITHUB, "github_token"))
+      for pre, post in (("x", ""), ("key_", ""), ("my-", ""), ("9", " "), ("x", "."))),
+    (f"KEY{AWS}", AWS, "aws_access_key"), (f"{AWS}OLD", AWS, "aws_access_key"), (f"x{AWS}y", AWS, "aws_access_key"),
+    (f"task-{KEY}_old", f"{KEY}_old", "api_key"),              # what follows could be more of the key
+    (f"ghs_123_{JWT}", JWT, "jwt"), (f"eyJeyJ{JWT}", JWT, "jwt"), (f"{'a' * 20}.{JWT}", JWT, "jwt"),
+])
+def test_glued_secrets(text, value, typ):
+    assert [(f.type, text[f.start:f.end]) for f in scan(text)] == [(typ, value)]
+
+
+@pytest.mark.parametrize("text", [
+    f"KEY{AWS}OLD",                                            # capitals on both sides: like base32
+    "my-sk-" + "a1B2" * 10,                                    # an sk- key of no known kind needs a word boundary
+    "task-management-system-for-teams-V2", "flask-ant-design-system-components", "risk-or-cost-estimate-for-2026-q1",
+    f"x{JWT.split('.')[0]}", "x.y.eyJhbGciOi.eyJzdWIiOi.c2ln",
+])
+def test_glued_look_alikes(text):
+    assert types(text) == []
 
 
 def test_overlaps_resolved_by_priority_and_sorted():
@@ -179,9 +203,11 @@ def test_search_for_key_text_stays_linear(body):
     "a@b.io " * 15_000,                               # thousands of real findings (overlap checks)
     "1 " * 50_000, "x" * 99_999 + "@",
     "eyJ" * 33_000, "eyJaaaaaaaa." * 8_000, "eyJ" + "a" * 50_000 + "." + "a" * 50_000 + "+",
+    "sk-gw-" * 16_000, "AKIA" * 25_000, "ghp_" * 25_000, "github_pat_" * 9_000, "eyJhbGciOjF9" * 8_000 + ".aaaaaaaa",
     JWT.split(".")[0] + ".-" * 50_000, NESTED,        # NESTED: its header is too deep for the JSON parser
 ], ids=["dots", "plus", "dash", "sk-chain", "begins", "begins-end", "ends-first", "many-findings",
-        "spaced-digits", "tail-at", "jwt-starts", "jwt-chain", "jwt-long", "jwt-dots", "jwt-nested"])
+        "spaced-digits", "tail-at", "jwt-starts", "jwt-chain", "jwt-long", "sk-gw-chain", "aws-chain", "ghp-chain", "pat-chain",
+        "jwt-heads", "jwt-dots", "jwt-nested"])
 def test_scan_stays_linear_on_adversarial_input(text):
     """Regression guard: each of these took 1-3 s per 100 KB before the patterns were fixed."""
     import time

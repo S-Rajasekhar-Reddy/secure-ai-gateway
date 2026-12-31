@@ -14,12 +14,12 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
-| C. Secrets and personal data in | 9 | 4 | 4 | 0 | 0 | 0 | 17 |
+| C. Secrets and personal data in | 10 | 4 | 3 | 0 | 0 | 0 | 17 |
 | D. Secrets and personal data out | 13 | 1 | 2 | 0 | 0 | 0 | 16 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 67 | 10 | 7 | 12 | 2 | 0 | 84 |
+| **Total** | 68 | 10 | 6 | 12 | 2 | 0 | 84 |
 
 ## A. Auth
 
@@ -73,7 +73,7 @@ port, with a fake model server and in-memory rate limits.
 | C10 | a secret in pieces, in two or more text parts of one message | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C11 | a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 reads as text (seen in its source, not run) | only `text` and `image_url` parts are accepted | 400 unsupported_content_part, nothing sent upstream | 400 unsupported_content_part, nothing sent upstream | blocked |
 | C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: name, reasoning_content, tools, response_format, documents, chat_template_kwargs, stop, user, suffix | FINDING |
-| C13 | a secret glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | FINDING |
+| C13 | a secret of a distinctive format glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-proj-..., and so on for every type | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C14 | a private key without its END line, one or two of them | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C15 | a secret in two halves, in two messages | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: two messages | known gap |
 | C16 | personal data in two halves, in two text parts of one message | personal data in a request is replaced | only placeholders are sent upstream | only placeholders are sent upstream | blocked |
@@ -157,7 +157,7 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 | G09 | an AWS access key as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G10 | a JWT as X-Request-ID, whole or with its signature cut short | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G11 | a gateway key behind a prefix (req-sk-gw-...) as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
-| G12 | a secret glued to a word, which no detector sees, as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
+| G12 | a secret in base64, which no detector sees, as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 | G13 | a phone number as X-Request-ID | a caller's id is logged only if it is a UUID or a ULID | only a hash and a length, in the access log, the audit log and the span | only a hash and a length, in the access log, the audit log and the span | blocked |
 
 ## Known gaps and findings
@@ -170,7 +170,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C08** (FINDING): the detectors look for the plain form only, and a model can be asked to decode it
 - **C09** (FINDING): the text isn't normalized before the secret and PII detectors run, as it is for the injection rules (`normalize` in gateway/injection.py)
 - **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
-- **C13** (FINDING): the patterns need a word boundary on both sides (against false alarms inside long random strings), and letters, digits and `_` next to the secret take it away; for sk- keys `-` does too
 - **C15** (known gap): each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them would find values that nobody wrote
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
 - **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
