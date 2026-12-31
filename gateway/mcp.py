@@ -40,7 +40,7 @@ from .audit import unavailable as audit_unavailable
 from .config import McpMethod, Tenant, ToolRules
 from .errors import GatewayError, RpcError
 from .handlers import (_CLOSE_TIMEOUT_S, _HIDE_UPSTREAM_STATUS, _NO_RESPONSE, Gateway, _finish, _read_body,
-                       _RelayedResponse, _request_ids, errlog)
+                       _RelayedResponse, _request_ids, errlog, unless_client_leaves)
 from .mcp_tools import (ListCounts, OutcomeWatcher, Unreadable, decide, filter_list_events, filter_list_json,
                         log_fields)
 from .tracing import RequestTrace, upstream_failed
@@ -229,7 +229,7 @@ async def proxy_mcp(request: Request) -> Response:
     try:
         response = await _proxy(request, rid, fields, trace)
     except ClientDisconnect:
-        # The client left while sending its request; nothing was forwarded.
+        # The client left while sending its request, so nothing was forwarded; or while the server was working on it.
         fields.update(status=_NO_RESPONSE, outcome=CLIENT_LEFT)
         _finish(gw, trace, fields, sent=True)
         response = Response(status_code=400)
@@ -318,10 +318,16 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
         up_span = trace.open("upstream", SpanKind.CLIENT)
         up_span.set_attribute("gateway.upstream", server)
         try:
-            upstream = await _send(gw, server, body, mcp_headers, request, rid, trace, up_span)
+            upstream = await unless_client_leaves(
+                request, lambda: _send(gw, server, body, mcp_headers, request, rid, trace, up_span))
             whole = None
             if body["method"] == "tools/list" and not _is_stream(upstream):
-                whole = await _filtered_list(gw, upstream, tenant.mcp[server].tools, fields)
+                whole = await unless_client_leaves(
+                    request, lambda: _filtered_list(gw, upstream, tenant.mcp[server].tools, fields))
+        except ClientDisconnect:
+            trace.close(up_span)
+            fields.update(bytes_out=0, latency_ms=elapsed_ms(), **({"tool_outcome": "unknown"} if "tool" in fields else {}))
+            raise
         except GatewayError as e:
             upstream_failed(up_span, e.code)
             trace.close(up_span)

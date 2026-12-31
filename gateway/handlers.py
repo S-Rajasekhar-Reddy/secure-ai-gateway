@@ -407,6 +407,31 @@ class _UsageTap:
         return b""
 
 
+async def unless_client_leaves[T](request: Request, work: Callable[[], Awaitable[T]]) -> T:
+    """The result of `work`, which is cancelled if the client leaves before it is done. Then this raises ClientDisconnect, and
+    an upstream request in `work` has been closed, which tells the server to stop. The request's body must have been read: the
+    next message can then only be the disconnect. A result that is there first counts, even if the client is gone too."""
+    result, failure, done = None, None, False
+
+    async def watch() -> None:
+        if (await request.receive())["type"] == "http.disconnect":
+            tasks.cancel_scope.cancel()
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(watch)
+        try:
+            result = await work()
+            done = True
+        except Exception as e:  # raised below: a task group would wrap it in an ExceptionGroup
+            failure, done = e, True
+        tasks.cancel_scope.cancel()
+    if failure is not None:
+        raise failure
+    if not done:
+        raise ClientDisconnect
+    return result
+
+
 class _RelayedResponse(StreamingResponse):
     """A streamed response whose `finish` always runs, however the response ends.
 
@@ -475,8 +500,8 @@ async def proxy_completion(request: Request) -> Response:
     try:
         response = await _proxy(request, rid, fields, trace)
     except ClientDisconnect:
-        # The client left while sending its request: nothing was forwarded or reserved, and there is
-        # nobody to answer. The response below only satisfies the server.
+        # The client left while sending its request, so nothing was forwarded or reserved; or while the model was
+        # working, and _proxy has settled that. There is nobody to answer: the response below only satisfies the server.
         fields.update(status=_NO_RESPONSE, outcome=_CLIENT_LEFT)
         _finish(gw, trace, fields, sent=True)
         response = Response(status_code=400)
@@ -566,7 +591,11 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
             fields["tokens_charged"] = 0
             raise
         try:
-            upstream = await _send_upstream(client, upstream_req, up_span)
+            # A model server sends the headers of a non-streamed answer when it is done with it, so this can take long.
+            upstream = await unless_client_leaves(request, lambda: _send_upstream(client, upstream_req, up_span))
+        except ClientDisconnect:
+            await _abandoned(gw, trace, tenant, reserved, fields, t0, up_span)
+            raise
         except GatewayError as e:
             upstream_failed(up_span, e.code)
             trace.close(up_span)
@@ -661,6 +690,15 @@ async def _proxy(request: Request, rid: str, fields: dict, trace: RequestTrace) 
     return _RelayedResponse(relay(), finish, client_left, status_code=status, headers=headers)
 
 
+async def _abandoned(gw: Gateway, trace: RequestTrace, tenant: Tenant, reserved: int, fields: dict, t0: float,
+                     up_span: Span) -> None:
+    """The client left before the answer was there, and the model was told to stop. The estimate is charged, as for a stream
+    that is left early: the tokens generated so far aren't known."""
+    trace.close(up_span)
+    await _settle(gw, trace, tenant.name, reserved, reserved)
+    fields.update(tokens_charged=reserved, bytes_out=0, latency_ms=round((time.perf_counter() - t0) * 1000, 1))
+
+
 def _upstream_request(client: httpx.AsyncClient, path: str, payload: bytes, request: Request, rid: str,
                       trace: RequestTrace, up_span: Span) -> httpx.Request:
     # As sent, in bytes: header values may hold non-ASCII bytes, which httpx refuses to encode from a str.
@@ -696,17 +734,24 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
     """Non-streamed 200 with output inspection: read the whole body, scan it, then send it. Fails closed
     (502) if the body is too large to hold, isn't JSON or isn't a completion, because it couldn't be inspected."""
     buf, problem = bytearray(), None
-    try:
+
+    async def read() -> str | None:
         async for chunk in upstream.aiter_bytes():
-            buf += chunk
+            buf.extend(chunk)
             if len(buf) > _USAGE_BUFFER_MAX:
-                problem = "too_large"
-                break
+                return "too_large"
+    try:
+        problem = await unless_client_leaves(request, read)
+    except ClientDisconnect:
+        fields["upstream_status"] = upstream.status_code
+        await _abandoned(gw, trace, tenant, reserved, fields, t0, up_span)
+        raise
     except httpx.HTTPError as e:
         problem = f"upstream_stream_{type(e).__name__}"
         upstream_failed(up_span, type(e).__name__)
     finally:
-        await upstream.aclose()
+        with anyio.move_on_after(_CLOSE_TIMEOUT_S, shield=True), suppress(httpx.HTTPError):
+            await upstream.aclose()
     body = found = payload = None
     if problem is None:
         problem = "not_json"
@@ -721,7 +766,7 @@ async def _inspected_response(gw: Gateway, request: Request, upstream: httpx.Res
             pass
     up_span.set_attributes(_usage_attributes(body))
     trace.close(up_span)
-    gone = await request.is_disconnected()  # the client left while the model was answering
+    gone = await request.is_disconnected()  # the client left as the answer arrived
     if gone:
         fields.update(status=_NO_RESPONSE, upstream_status=upstream.status_code, outcome=_CLIENT_LEFT)
     total = _total_tokens(body)

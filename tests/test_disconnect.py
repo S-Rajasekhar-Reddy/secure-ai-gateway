@@ -12,8 +12,11 @@ import httpx
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 from gateway.asgi import create_starlette_app
+
+from gateway.handlers import unless_client_leaves
 
 from .conftest import KEY_A, make_cfg
 
@@ -29,11 +32,13 @@ class UpstreamBody(httpx.AsyncByteStream):
 
     def __init__(self, *parts: bytes, ends: bool = True):
         self.parts, self.ends, self.closed = parts, ends, False
+        self.on_end = lambda: None
 
     async def __aiter__(self):
         for p in self.parts:
             yield p
             await asyncio.sleep(0)
+        self.on_end()
         if not self.ends:
             await asyncio.sleep(3600)
 
@@ -68,6 +73,8 @@ def drive(caplog):
             incoming, gone = [payload], asyncio.Event()
             if leaves == "before_first_byte":
                 gone.set()
+            if leaves == "as_the_answer_ends":  # no step in between in which the gateway could stop reading
+                body.on_end = gone.set
 
             async def receive():
                 if leaves == "mid_upload":
@@ -187,16 +194,25 @@ def test_usage_seen_before_the_client_left_is_charged(drive):
     check_finished_once(r, charged=7)
 
 
-def test_client_gone_before_an_inspected_answer(drive):
-    answer = {"choices": [{"message": {"role": "assistant", "content": "Hello"}}], "usage": {"total_tokens": 7}}
-    r = drive(UpstreamBody(json.dumps(answer).encode()), stream=False, inspection={"enabled": True},
-              ctype="application/json")
+ANSWER = json.dumps({"choices": [{"message": {"role": "assistant", "content": "Hello"}}], "usage": {"total_tokens": 7}}).encode()
+
+
+def test_client_leaves_while_an_inspected_answer_arrives(drive):
+    r = drive(UpstreamBody(ANSWER[:20], ends=False), stream=False, inspection={"enabled": True}, ctype="application/json")
+    check_finished_once(r, charged="estimate")  # closed before the usage was there
+    check_no_response_logged(r, upstream_status=200)
+    assert "error" not in r.lines[0]
+
+
+def test_client_leaves_as_an_inspected_answer_ends(drive):
+    r = drive(UpstreamBody(ANSWER), stream=False, inspection={"enabled": True}, ctype="application/json", leaves="as_the_answer_ends")
     check_finished_once(r, charged=7)
     check_no_response_logged(r, upstream_status=200)
 
 
-def test_client_gone_before_an_uninspectable_answer(drive):
-    r = drive(UpstreamBody(b"not json"), stream=False, inspection={"enabled": True}, ctype="application/json")
+def test_client_leaves_as_an_uninspectable_answer_ends(drive):
+    r = drive(UpstreamBody(b"not json"), stream=False, inspection={"enabled": True}, ctype="application/json",
+              leaves="as_the_answer_ends")
     check_finished_once(r, charged="estimate")
     check_no_response_logged(r, upstream_status=200)
     assert r.lines[0]["error"] == "output_uninspectable"
@@ -228,7 +244,8 @@ def test_a_finished_response_has_no_outcome(drive, stream, inspection):
 @pytest.mark.parametrize("upstream_delay,status", [(0, 200), (0.2, 499)])
 def test_real_uvicorn_client_leaves_before_the_first_byte(caplog, upstream_delay, status):
     """Real sockets: the client closes the connection before any body arrives. With no delay the response
-    headers (200) are already out; with one, the client leaves before the upstream has even answered."""
+    headers (200) are already out; with one, the client leaves before the upstream has even answered, and the request to it
+    is cancelled."""
     uvicorn = pytest.importorskip("uvicorn")
     caplog.set_level(logging.INFO, logger="gateway.access")
     body = UpstreamBody(ends=False)
@@ -238,7 +255,11 @@ def test_real_uvicorn_client_leaves_before_the_first_byte(caplog, upstream_delay
 
         async def upstream(request):
             reached.set()
-            await asyncio.sleep(upstream_delay)
+            try:
+                await asyncio.sleep(upstream_delay)
+            except asyncio.CancelledError:
+                body.closed = True
+                raise
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
 
         app = create_starlette_app(make_cfg(inspection=OFF), transport=httpx.MockTransport(upstream))
@@ -266,3 +287,76 @@ def test_real_uvicorn_client_leaves_before_the_first_byte(caplog, upstream_delay
     assert [(x["status"], x["outcome"], x["bytes_out"]) for x in lines] == [(status, OUTCOME, 0)]
     assert lines[0]["tokens_charged"] == lines[0]["tokens_reserved"]
     assert body.closed
+
+
+# ---------------------------------------------------------------- unless_client_leaves
+
+class Connection:
+    """A request whose client leaves after `leaves_after` turns of the event loop (None: never)."""
+
+    def __init__(self, leaves_after):
+        self.leaves_after = leaves_after
+
+    async def receive(self):
+        if self.leaves_after is None:
+            await asyncio.sleep(3600)
+        for _ in range(self.leaves_after):
+            await asyncio.sleep(0)
+        return {"type": "http.disconnect"}
+
+
+async def turns(n, result=None, failure=None):
+    for _ in range(n):
+        await asyncio.sleep(0)
+    if failure:
+        raise failure
+    return result
+
+
+def test_the_result_or_the_disconnect_whichever_is_first():
+    async def main():
+        assert await unless_client_leaves(Connection(None), lambda: turns(3, "x")) == "x"
+        assert await unless_client_leaves(Connection(None), lambda: turns(3)) is None      # None is a result as well
+        assert await unless_client_leaves(Connection(0), lambda: turns(0, "x")) == "x"     # there before anybody looked
+        with pytest.raises(ClientDisconnect):
+            await unless_client_leaves(Connection(1), lambda: turns(1000, "x"))
+        with pytest.raises(KeyError):                                                       # not an ExceptionGroup
+            await unless_client_leaves(Connection(None), lambda: turns(2, failure=KeyError("k")))
+    asyncio.run(main())
+
+
+def test_a_disconnect_at_the_moment_of_the_result_loses_neither():
+    """Every order of the two within a few turns: either the caller gets the result, or the work was cancelled."""
+    async def main():
+        outcomes = set()
+        for leaves in range(8):
+            for takes in range(8):
+                ended = []
+
+                async def work():
+                    try:
+                        await turns(takes)
+                    except asyncio.CancelledError:
+                        ended.append("cancelled")
+                        raise
+                    ended.append("done")
+                    return "x"
+                try:
+                    got = await unless_client_leaves(Connection(leaves), work)
+                except ClientDisconnect:
+                    got = None
+                assert ended == (["done"] if got == "x" else ["cancelled"])
+                outcomes.add(got)
+        assert outcomes == {"x", None}
+        assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    asyncio.run(main())
+
+
+def test_a_cancelled_caller_cancels_the_work():
+    async def main():
+        task = asyncio.create_task(unless_client_leaves(Connection(None), lambda: turns(10_000)))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(main())

@@ -13,13 +13,13 @@ port, with a fake model server and in-memory rate limits.
 | Area | blocked | known gap | FINDING | rate | measured | FAILED | Pass/fail cases |
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
-| B. Limits and resources | 12 | 2 | 0 | 0 | 1 | 0 | 14 |
+| B. Limits and resources | 14 | 1 | 0 | 0 | 1 | 0 | 15 |
 | C. Secrets and personal data in | 18 | 4 | 0 | 0 | 0 | 0 | 22 |
 | D. Secrets and personal data out | 15 | 3 | 0 | 0 | 0 | 0 | 18 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 79 | 13 | 0 | 12 | 2 | 0 | 92 |
+| **Total** | 81 | 12 | 0 | 12 | 2 | 0 | 93 |
 
 ## A. Auth
 
@@ -52,11 +52,12 @@ port, with a fake model server and in-memory rate limits.
 | B08 | 31,250 empty messages in one body that is just under the size limit | tokens are reserved for the most a request can use | 400 request_exceeds_token_limit, nothing sent upstream | 400 request_exceeds_token_limit, nothing sent upstream | blocked |
 | B09 | a body over the size limit, sent in pieces without a length or with a false one | body size limit | 413 body_too_large, nothing sent upstream | 413 body_too_large, nothing sent upstream | blocked |
 | B10 | leave in the middle of a stream, before its usage is known | upstream cancelled, estimate charged | the model stops; the estimate is charged | the model stops; the estimate is charged | blocked |
-| B11 | leave while the model works on a non-streamed answer | upstream cancelled | the model stops | the model runs to the end | known gap |
+| B11 | leave while the model works on a non-streamed answer, with the output check on or off | upstream cancelled, estimate charged | the model stops; the estimate is charged | the model stops; the estimate is charged | blocked |
 | B12 | with a valid key, start an upload and send nothing more, or one byte at a time (chat, completions, MCP) | time limit for the whole body | 408 body_read_timeout, connection closed, nothing sent upstream | 408 body_read_timeout, connection closed, nothing sent upstream | blocked |
 | B13 | hold as many streams open as one tenant can | none: there is no limit on open streams | not a pass/fail case | value in measured.json | measured |
 | B14 | without a key, start a request and never finish its headers | none in the gateway: the server calls it only once the headers are in | the server ends the connection | still waiting for the rest after 2 s | known gap |
 | B15 | get an early refusal (bad key, rate limit, too large, wrong type, unknown path, MCP), then never finish the body | an answer sent before the body is read ends the connection | every refusal arrives and the connection is closed, nothing sent upstream | every refusal arrives and the connection is closed, nothing sent upstream | blocked |
+| B16 | leave while an MCP server works on a tool call or a tool list | upstream cancelled | the server stops; recorded: client_disconnected, status 499 | the server stops; recorded: client_disconnected, status 499 | blocked |
 
 ## C. Secrets and personal data in
 
@@ -170,7 +171,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 
 ## Known gaps and findings
 
-- **B11** (known gap): a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole answer and charges it (phase 7)
 - **B14** (known gap): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It needs a header timeout at the ingress or proxy in front of uvicorn
 - **C06** (known gap): what an image shows is not read (phase 5 design). It would take OCR; the model served today is text-only
 - **C07** (known gap): the gateway has no tokenizer, so it can't read prompts that are token ids (recorded in gateway/inspection.py)

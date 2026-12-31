@@ -71,8 +71,8 @@ def send_raw(client, headers: list[tuple[bytes, bytes]], body: bytes | dict = b"
 
 def model_server(*, steps: int, interval: float) -> tuple[Starlette, SimpleNamespace]:
     """A model server that takes `steps` x `interval` seconds per answer and, like vLLM, stops when its client is
-    gone. Returns the app and what has happened to its last request."""
-    seen = SimpleNamespace(started=False, cancelled=False, finished=False)
+    gone. Also an MCP server whose tools take as long. Returns the app and what has happened to its last request."""
+    seen = SimpleNamespace(started=False, cancelled=False, finished=False, steps=0)
 
     async def answer(request: Request):
         body = await request.json()
@@ -83,6 +83,7 @@ def model_server(*, steps: int, interval: float) -> tuple[Starlette, SimpleNames
                     seen.cancelled = True
                     return JSONResponse({})
                 await asyncio.sleep(interval)
+                seen.steps += 1
             seen.finished = True
             return JSONResponse({"choices": [{"message": {"role": "assistant", "content": "done"}}], "usage": USAGE})
 
@@ -92,11 +93,12 @@ def model_server(*, steps: int, interval: float) -> tuple[Starlette, SimpleNames
                     # Longer than the gateway's holdback, so that text reaches the client at once.
                     yield f"data: {json.dumps({'choices': [{'delta': {'content': 'word ' * 100}}]})}\n\n"
                     await asyncio.sleep(interval)
+                    seen.steps += 1
                 seen.finished = True
             finally:
                 seen.cancelled = not seen.finished
         return StreamingResponse(events(), media_type="text/event-stream")
-    return Starlette(routes=[Route(CHAT, answer, methods=["POST"])]), seen
+    return Starlette(routes=[Route(path, answer, methods=["POST"]) for path in (CHAT, "/mcp")]), seen
 
 
 def cfg_for(port: int, **overrides):
@@ -106,12 +108,13 @@ def cfg_for(port: int, **overrides):
 
 
 def open_request(port: int, body: dict | bytes, *, declared: int | None = None, key: str = KEY_A,
-                 path: str = CHAT) -> socket.socket:
+                 path: str = CHAT, headers: dict[str, str] = {}) -> socket.socket:
     """Send a request over a socket of its own and return the socket, without waiting for an answer."""
     payload = json.dumps(body).encode() if isinstance(body, dict) else body
     s = socket.create_connection(("127.0.0.1", port), timeout=10)
     s.sendall(f"POST {path} HTTP/1.1\r\nhost: gateway\r\ncontent-type: application/json\r\n"
-              f"authorization: Bearer {key}\r\ncontent-length: {declared or len(payload)}\r\n\r\n".encode() + payload)
+              f"authorization: Bearer {key}\r\ncontent-length: {declared or len(payload)}\r\n"
+              f"{''.join(f'{k}: {v}{chr(13)}{chr(10)}' for k, v in headers.items())}\r\n".encode() + payload)
     return s
 
 

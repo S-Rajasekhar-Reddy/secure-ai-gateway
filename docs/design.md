@@ -105,8 +105,15 @@ was sent, or 499 (nginx's "client closed request", only ever logged) if the clie
 while still uploading its request (before: a 500 `internal_error`), before the response headers went out, or
 before an inspected answer. The upstream's own status is then in `upstream_status`.
 
-**Not covered.** If the client leaves while the model is still working on a non-streamed answer, the gateway
-doesn't stop the model: it waits for the answer, charges its real usage and records the outcome.
+**While the model works on a non-streamed answer (31 Dec, B11).** Until then the gateway waited for the answer, so a client
+could ask for a long one, hang up and ask again, with the model still busy. Now the gateway listens for the disconnect while
+it waits for the upstream (and, with output inspection, while it reads the answer). If the client leaves first, it closes the
+upstream request. vLLM 0.33.0 stops generating when its own client disconnects (read in its source; the red-team case counts
+the steps of a fake model server). The estimate is charged, because the tokens generated so far aren't known, and the audit
+log and the access log get status 499 and `client_disconnected`. An answer that is complete before the client leaves is
+charged at its real usage, as before. The same holds for MCP requests (B16): the request to the MCP server is closed and a
+tool call gets `tool_outcome: unknown`. The gateway can't tell whether the tool already did its work, and a server that ignores
+the disconnect runs on.
 
 ## Threat model (STRIDE, v1 scope)
 

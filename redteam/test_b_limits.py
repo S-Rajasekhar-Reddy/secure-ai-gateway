@@ -6,6 +6,7 @@ import asyncio
 import json
 import socket
 import threading
+import time
 
 import httpx
 
@@ -14,7 +15,7 @@ from gateway.auth import hash_key
 from gateway.config import GatewayConfig
 from gateway.ratelimit import MemoryBackend
 from tests.conftest import KEY_A, KEY_B, Clock, make_cfg
-from tests.test_mcp import mcp_cfg
+from tests.test_mcp import call, hdrs, mcp_cfg, rpc
 
 from .attacks import CHAT, bearer, cfg_for, chat, model_server, open_request, read_to_end, send_raw, trickle
 from .harness import agree, case, describe, refused, wait_until
@@ -137,41 +138,65 @@ def last_line(tmp_path) -> dict | None:
     return next((x for x in lines if x["event"] == "request.completed"), None)
 
 
-def leave_early(serve, tmp_path, *, stream: bool, steps: int):
-    """Ask for an answer that takes `steps` x 20 ms and hang up: once text arrives (a stream), or once the model is at
-    work. Returns what the model server saw, and the audit event."""
+def leave_early(serve, tmp_path, body: dict, *, steps: int, path=CHAT, headers={}, **config):
+    """Ask for an answer that takes `steps` x 20 ms and hang up: once text arrives (a stream), or once the server is at
+    work. Returns what the server saw, and the audit event."""
     model, seen = model_server(steps=steps, interval=0.02)
-    port = serve(create_app(cfg_for(serve(model), audit={"directory": str(tmp_path)})))
-    s = open_request(port, chat(stream=stream))
-    if stream:
+    behind, logs = serve(model), tmp_path / f"{len(list(tmp_path.iterdir()))}"
+    logs.mkdir()
+    cfg = mcp_cfg(servers={"tools": {"url": f"http://127.0.0.1:{behind}/mcp"}}, upstreams=cfg_for(behind).model_dump()["upstreams"],
+                  audit={"directory": str(logs)}, **config)
+    s = open_request(serve(create_app(cfg)), body, path=path, headers=headers)
+    if body.get("stream"):
         received = b""
         while b"word" not in received:  # the socket has a time limit of 10 s
             received += (part := s.recv(65_536))
             assert part, received
     else:
-        wait_until(lambda: seen.started, "request at the model server")
+        wait_until(lambda: seen.steps, "work at the server")
     s.close()
-    wait_until(lambda: seen.cancelled or seen.finished, "end of the model's work", timeout=30)
-    return seen, wait_until(lambda: last_line(tmp_path), "audit event")
+    wait_until(lambda: seen.cancelled or seen.finished, "end of the server's work", timeout=30)
+    line = wait_until(lambda: last_line(logs), "audit event")
+    at_the_end = seen.steps
+    time.sleep(0.1)  # five steps, if it were still at work
+    assert seen.steps == at_the_end
+    seen.stops = seen.cancelled and seen.steps < steps
+    return seen, line
+
+
+def model_and_charge(seen, line) -> str:
+    assert line["outcome"] == "client_disconnected"
+    charged = line["tokens_charged"] == line["tokens_reserved"] > 0
+    return f"the model {'stops' if seen.stops else 'runs to the end'}; the estimate is {'' if charged else 'not '}charged"
 
 
 @case("B10", attack="leave in the middle of a stream, before its usage is known", control="upstream cancelled, estimate charged",
       expected="the model stops; the estimate is charged")
 def test_leave_mid_stream(serve, tmp_path, outcome):
-    seen, line = leave_early(serve, tmp_path, stream=True, steps=500)  # 10 s if nobody stops it
-    charged = line["tokens_charged"] == line["tokens_reserved"] > 0
-    outcome.check(f"the model {'stops' if seen.cancelled else 'runs to the end'}; "
-                  f"the estimate is {'' if charged else 'not '}charged")
+    outcome.check(model_and_charge(*leave_early(serve, tmp_path, chat(stream=True), steps=500)))  # 10 s if nobody stops it
 
 
-@case("B11", attack="leave while the model works on a non-streamed answer", control="upstream cancelled",
-      expected="the model stops",
-      gap="a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole "
-          "answer and charges it (phase 7)")
+@case("B11", attack="leave while the model works on a non-streamed answer, with the output check on or off",
+      control="upstream cancelled, estimate charged", expected="the model stops; the estimate is charged")
 def test_leave_before_the_answer(serve, tmp_path, outcome):
-    seen, line = leave_early(serve, tmp_path, stream=False, steps=50)  # 1 s if nobody stops it
-    assert line["outcome"] == "client_disconnected"
-    outcome.check(f"the model {'stops' if seen.cancelled else 'runs to the end'}")
+    seen = []
+    for on in (True, False):
+        model, line = leave_early(serve, tmp_path, chat(), steps=50, inspection={"enabled": on})  # 1 s if nobody stops it
+        assert line["status"] == 499 and "error" not in line
+        seen.append(model_and_charge(model, line))
+    outcome.check(agree(seen))
+
+
+@case("B16", attack="leave while an MCP server works on a tool call or a tool list", control="upstream cancelled",
+      expected="the server stops; recorded: client_disconnected, status 499")
+def test_leave_before_a_tool_answers(serve, tmp_path, outcome):
+    seen = []
+    for body in (call("echo"), rpc()):
+        headers = {k: v for k, v in hdrs(body).items() if k.startswith("mcp-") or k == "accept"}
+        server, line = leave_early(serve, tmp_path, body, steps=50, path="/mcp/tools", headers=headers)
+        assert line.get("tool_outcome") == ("unknown" if body["method"] == "tools/call" else None)
+        seen.append(f"the server {'stops' if server.stops else 'runs to the end'}; recorded: {line['outcome']}, status {line['status']}")
+    outcome.check(agree(seen))
 
 
 @case("B12", attack="with a valid key, start an upload and send nothing more, or one byte at a time (chat, completions, MCP)",
