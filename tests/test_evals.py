@@ -1,7 +1,7 @@
 """Guards on the PII evaluation: the dataset is reproducible and well-formed, known-gap labels stay true,
 and detector quality doesn't silently regress below the measured numbers."""
-from evals.pii_data import generate, generate_glued
-from evals.pii_eval import evaluate
+from evals.pii_data import generate, generate_disguised, generate_glued
+from evals.pii_eval import evaluate, evaluate_disguised
 
 
 def test_dataset_is_deterministic_and_spans_are_valid():
@@ -33,6 +33,14 @@ def test_glued_secrets_floor():
     assert r["expected_misses"]["api_key"] == {"samples": 40, "detected_anyway": 0}
     assert r["per_type"]["api_key"]["tp"] >= 198     # a key without a digit or a capital is missed
     assert {g for g, v in r["negatives"].items() if v["flagged"]} == {"sk_words_vendor_prefix_capital_digit"}
+
+
+def test_disguised_values_floor():
+    assert generate_disguised(per_type=20) == generate_disguised(per_type=20)
+    r = evaluate_disguised(generate_disguised())
+    assert all(v["recall"] == 1.0 for v in (*r["per_type"].values(), *r["per_disguise"].values()))
+    # Four groups of four digits, two spaces apart, are how some people write a card number.
+    assert {g: v["flagged"] for g, v in r["negatives"].items() if v["flagged"]} == {"columns_of_4_by_4": 2}
 
 
 def test_injection_eval_on_committed_data():

@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from gateway.detectors import (Numbering, PII, SECRETS, Finding, _VERHOEFF_D, _VERHOEFF_P, luhn_ok, redact, scan,
+from gateway.detectors import (Numbering, PII, SECRETS, Finding, _VERHOEFF_D, _VERHOEFF_P, luhn_ok, redact, scan, scan_disguised,
                                scan_whole, verhoeff_ok)
 
 
@@ -222,3 +222,54 @@ def test_many_different_values_are_numbered_in_linear_time():
     t = time.perf_counter()
     out = redact(text, scan(text))
     assert time.perf_counter() - t < 2 and out.startswith("[EMAIL_1] [EMAIL_2] ") and out.endswith(" [EMAIL_40000]")
+
+
+# ---------------------------------------------------------------- disguised characters
+
+ZW, NBSP = "\u200b", "\u00a0"
+CARD = "4111 1111 1111 1111"
+
+
+@pytest.mark.parametrize("text,value,typ", [
+    (f"see {CARD.replace(' ', NBSP)} ok", CARD.replace(" ", NBSP), "card_number"),
+    (f"see {CARD.replace(' ', '  ')} ok", CARD.replace(" ", "  "), "card_number"),
+    ("see \uff14\uff11\uff11\uff11" + "1" * 12, "\uff14\uff11\uff11\uff11" + "1" * 12, "card_number"),
+    (f"key \u0410{AWS[1:]}.", "\u0410" + AWS[1:], "aws_access_key"),
+    ("mail j\u0430ne@b.io", "j\u0430ne@b.io", "email"),                  # the end of it is an address on its own
+    ("k sk-" + "a" * 25 + "\u0430" + "b" * 9, "sk-" + "a" * 25 + "\u0430" + "b" * 9, "api_key"),
+    ("\u043d\u043e\u043c\u0435\u0440ABCPE1234F", "ABCPE1234F", "pan"),  # no word boundary once the last letter is a Latin p
+    ("call \u096f\u096e\u096d\u096c\u096b \u096a\u0969\u0968\u0967\u0966", "\u096f\u096e\u096d\u096c\u096b \u096a\u0969\u0968\u0967\u0966", "phone"),
+])
+def test_same_length_disguises_are_found_where_they_are(text, value, typ):
+    assert [(f.type, text[f.start:f.end]) for f in scan(text)] == [(typ, value)]
+
+
+@pytest.mark.parametrize("text", ["1  2  3  4111  1111  1111  1111", "4111  1111  1111  1111  2", "411  11111  1111  1111", "4111    1111    1111    1111"])
+def test_double_spaces_only_in_groups_of_four_that_stand_alone(text):
+    assert types(text) == []
+
+
+@pytest.mark.parametrize("texts,found,hidden", [
+    ([f"see {AWS[:5]}{ZW}{AWS[5:]}"], [], [("aws_access_key", 0)]),
+    (["hi ", f"a@b.io {AWS[:5]}{ZW}{AWS[5:]}", " bye"], ["a@b.io"], [("aws_access_key", 1)]),
+    ([f"{AWS} and {AWS[:5]}{ZW}{AWS[5:]}"], [AWS], [("aws_access_key", 0)]),           # one of them is still there
+    (["sk-" + "a" * 25 + ZW + "b" * 9], [], [("api_key", 0)]),                         # found in part, but the rest is part of it
+    ([f"x {AWS[:5]}{ZW}", f"{AWS[5:]} y"], [], [("aws_access_key", 0), ("aws_access_key", 1)]),
+    ([f"{ZW}a@b.io{ZW}"], ["a@b.io"], []), ([f"{ZW}hi{ZW}"], [], []), ([f"\u200e+91 98765 43210\u200e"], ["+91 98765 43210"], []),
+])
+def test_values_with_invisible_characters(texts, found, hidden):
+    kept, whole_parts = scan_disguised(texts)
+    text, borders = "".join(texts), [sum(map(len, texts[:i])) for i in range(len(texts))]
+    assert [text[f.start:f.end] for f in kept] == found
+    assert [(f.type, borders.index(f.start)) for f in whole_parts] == hidden
+    assert all(f.end - f.start == len(texts[borders.index(f.start)]) for f in whole_parts)
+
+
+@pytest.mark.parametrize("text", [
+    "\u0430" * 100_000, "\uff11" * 100_000, f"1{ZW}" * 50_000, ZW * 100_000, f"a@b.io{ZW} " * 12_000, f"a{ZW}@b.io " * 12_000,
+    "\u0430@b.io " * 15_000, "4111  " * 17_000, "  ".join(["41111"] * 14_000), "\uff0d" * 100_000, f"{AWS[:5]}{ZW}{AWS[5:]} " * 4_500,
+], ids=["cyrillic", "wide-digits", "zero-width-digits", "zero-width", "clean", "hidden", "merged", "groups", "columns", "dashes", "keys"])
+def test_disguises_stay_linear(text):
+    t = time.perf_counter()
+    scan_disguised([text])
+    assert time.perf_counter() - t < 0.5

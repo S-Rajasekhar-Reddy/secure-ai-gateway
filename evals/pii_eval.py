@@ -20,9 +20,9 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from gateway.detectors import DETECTOR_TYPES, scan
+from gateway.detectors import DETECTOR_TYPES, scan, scan_disguised
 
-from .pii_data import SEED, generate, generate_glued
+from .pii_data import DISGUISES, SEED, generate, generate_disguised, generate_glued
 
 RESULTS = Path(__file__).parent / "results"
 
@@ -31,7 +31,13 @@ def _overlaps(a, b) -> bool:
     return a["start"] < b["end"] and b["start"] < a["end"]
 
 
-def evaluate(samples: list[dict]) -> dict:
+def scan_request(text: str) -> list:
+    """What the gateway finds in a message: scan() doesn't look past characters that aren't shown."""
+    found, whole_parts = scan_disguised([text])
+    return found + whole_parts
+
+
+def evaluate(samples: list[dict], scan=scan) -> dict:
     tp, fp, fn = Counter(), Counter(), Counter()
     expected_miss_found = Counter()
     neg_hits, neg_total = Counter(), Counter()
@@ -129,6 +135,37 @@ def glued_markdown(r: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def evaluate_disguised(samples: list[dict]) -> dict:
+    r = evaluate(samples, scan_request)
+    r["per_disguise"] = {}
+    for name in DISGUISES:
+        o = evaluate([s for s in samples if s["group"].endswith(f":{name}")], scan_request)["overall"]
+        r["per_disguise"][name] = {k: o[k] for k in ("tp", "fn", "recall")}
+    r["plain_scan"] = evaluate(samples)["overall"]  # as in a stream, where nothing can be removed
+    return r
+
+
+def disguised_markdown(r: dict) -> str:
+    """The third set, also in tables of its own."""
+    def pct(x):
+        return "n/a" if x is None else f"{x * 100:.1f}%"
+    o, no = r["overall"], r["negatives_overall"]
+    lines = ["## Disguised values (a separate set, not counted above)", "",
+             "Zero-width spaces, soft hyphens, full-width characters, Cyrillic look-alikes and no-break spaces inside a value; and "
+             "ordinary text with such characters. Scanned as the gateway scans a message.", "",
+             "| Type | TP | FP | FN | Precision | Recall |", "|---|---|---|---|---|---|"]
+    lines += [f"| {t} | {v['tp']} | {v['fp']} | {v['fn']} | {pct(v['precision'])} | {pct(v['recall'])} |" for t, v in r["per_type"].items()]
+    lines += [f"| **disguised, all** | {o['tp']} | {o['fp']} | {o['fn']} | **{pct(o['precision'])}** | **{pct(o['recall'])}** |", "",
+              "| Disguise | Found | Missed | Recall |", "|---|---|---|---|"]
+    lines += [f"| {n} | {v['tp']} | {v['fn']} | {pct(v['recall'])} |" for n, v in r["per_disguise"].items()]
+    lines += ["", f"In a stream, where characters that aren't shown stay in: recall {pct(r['plain_scan']['recall'])}.", "",
+              f"Look-alikes: {no['flagged']} of {no['samples']} flagged ({pct(no['rate'])})", "",
+              "| Trap | Samples | Flagged | As |", "|---|---|---|---|"]
+    lines += [f"| {g} | {v['samples']} | {v['flagged']} | {', '.join(f'{k} {n}' for k, n in v['as'].items()) or '-'} |"
+              for g, v in r["negatives"].items()]
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-write", action="store_true")
@@ -138,6 +175,7 @@ def main() -> None:
     scan("warm up the regexes")
     r = evaluate(samples)
     glued = evaluate(generate_glued(args.seed))
+    disguised = evaluate_disguised(generate_disguised(args.seed))
     try:
         import subprocess
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -148,11 +186,11 @@ def main() -> None:
         commit = "unknown"
     meta = {"seed": args.seed, "samples": len(samples), "commit": commit or "unknown",
             "machine": f"{platform.machine()} {platform.python_implementation()} {platform.python_version()}"}
-    md = to_markdown(r, meta) + "\n" + glued_markdown(glued)
+    md = to_markdown(r, meta) + "\n" + glued_markdown(glued) + "\n" + disguised_markdown(disguised)
     print(md)
     if not args.no_write:
         RESULTS.mkdir(exist_ok=True)
-        (RESULTS / "pii.json").write_text(json.dumps({"meta": meta, **r, "glued": glued}, indent=2) + "\n")
+        (RESULTS / "pii.json").write_text(json.dumps({"meta": meta, **r, "glued": glued, "disguised": disguised}, indent=2) + "\n")
         (RESULTS / "pii.md").write_text(md)
         print(f"wrote {RESULTS / 'pii.md'} and pii.json")
 

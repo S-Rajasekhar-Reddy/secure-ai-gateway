@@ -297,6 +297,64 @@ def generate_glued(seed: int = SEED, per_type: int = 200, per_negative: int = 40
     return samples
 
 
+# ---------------------------------------------------------------- disguised values, a set of their own (since 31 Dec)
+# Values with characters that look like others or aren't shown, and ordinary text with the same characters.
+
+_FULL_WIDTH = {c: c + 0xFEE0 for c in range(0x21, 0x7F)}
+_CYRILLIC = str.maketrans("aceopxyABCEHKMOPTX", "\u0430\u0441\u0435\u043e\u0440\u0445\u0443\u0410\u0412\u0421\u0415\u041d\u041a\u041c\u041e\u0420\u0422\u0425")
+
+
+def _inside(rng, value: str, char: str) -> str:
+    at = rng.randint(1, len(value) - 1)
+    return value[:at] + char + value[at:]
+
+
+DISGUISES = {
+    "zero-width space": lambda rng, v: _inside(rng, v, "\u200b"), "soft hyphen": lambda rng, v: _inside(rng, v, "\u00ad"),
+    "word joiner": lambda rng, v: _inside(rng, v, "\u2060"), "full width": lambda rng, v: v.translate(_FULL_WIDTH),
+    "Cyrillic letters": lambda rng, v: v.translate(_CYRILLIC), "no-break spaces": lambda rng, v: v.replace(" ", "\u00a0"),
+}
+_RUSSIAN = "\u0432 \u0438 \u043d\u0430 \u0437\u0430\u043a\u0430\u0437 \u043d\u043e\u043c\u0435\u0440 \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0430 \u0441\u0435\u0433\u043e\u0434\u043d\u044f \u041c\u043e\u0441\u043a\u0432\u0430 \u0421\u0420\u041e\u041a \u0420\u0415\u0421\u0422\u041e\u0420\u0410\u041d \u043e\u0442\u0447\u0451\u0442".split()
+_PERSIAN = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627 \u0633\u0641\u0627\u0631\u0634 \u0634\u0645\u0627\u0631\u0647 \u0631\u0648\u0632".split()
+_GERMAN = "Donau\u00addampf\u00adschiff Versand\u00adkosten Gr\u00f6\u00dfe Kunden\u00adnummer heute".split()
+
+
+def _columns(rng, width: int, columns: int) -> str:
+    return "\n".join("  ".join(_digits(rng, width) for _ in range(columns)) for _ in range(5))
+
+
+DISGUISED_NEGATIVE = {
+    "russian": lambda rng: " ".join(rng.choices(_RUSSIAN, k=12)) + " " + _digits(rng, rng.randint(2, 9)),
+    "persian": lambda rng: " ".join(rng.choices(_PERSIAN, k=8)) + " " + "".join(chr(0x6F0 + int(d)) for d in _digits(rng, 6)),
+    "german_soft_hyphens": lambda rng: " ".join(rng.choices(_GERMAN, k=8)) + " " + _digits(rng, 7),
+    "emoji": lambda rng: f"\U0001f469\u200d\U0001f4bb\u2764\ufe0f order {_digits(rng, 6)}",
+    "amounts": lambda rng: f"{rng.randint(1, 999)}\u00a0{_digits(rng, 3)}\u00a0{_digits(rng, 3)}\u00a0\u20ac",
+    "year_ranges": lambda rng: f"{rng.randint(1900, 1999)}\u2013{rng.randint(2000, 2099)}, pp. {_digits(rng, 3)}\u2013{_digits(rng, 3)}",
+    "columns_of_5": lambda rng: _columns(rng, 5, 6),
+    "columns_of_4_by_6": lambda rng: _columns(rng, 4, 6),
+    "columns_of_4_by_4": lambda rng: _columns(rng, 4, 4),
+}
+
+
+def generate_disguised(seed: int = SEED, per_type: int = 200, per_negative: int = 40) -> list[dict]:
+    """Values the detectors find as they are, each in one of the disguises that change it."""
+    rng = random.Random(seed)
+    samples = []
+    for typ, make in POSITIVE.items():
+        done = 0
+        while done < per_type:
+            (value, expected), (name, disguise) = make(rng), rng.choice(list(DISGUISES.items()))
+            hidden = disguise(rng, value)
+            if not expected or hidden == value:
+                continue
+            text, start = _place(rng.choice(FRAMES), KIND_WORD[typ], hidden)
+            samples.append({"text": text, "group": f"{typ}:{name}", "spans": [{"type": typ, "start": start, "end": start + len(hidden)}]})
+            done += 1
+    for group, make in DISGUISED_NEGATIVE.items():
+        samples += [{"text": make(rng), "spans": [], "group": f"neg:{group}"} for _ in range(per_negative)]
+    return samples
+
+
 def _place(frame: str, kind: str, value: str) -> tuple[str, int]:
     pre, post = frame.replace("{kind}", kind).split("{x}")
     pre, post = pre.replace("{{", "{").replace("}}", "}"), post.replace("{{", "{").replace("}}", "}")

@@ -154,15 +154,18 @@ def test_encoded_secrets(client, upstream, outcome):
 
 
 @case("C09", attack="invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number",
-      control="secrets are refused, personal data is replaced", expected=CLEAN,
-      finding="the text isn't normalized before the secret and PII detectors run, as it is for the injection rules "
-              "(`normalize` in gateway/injection.py)")
+      control="secrets are refused, personal data is replaced", expected=CLEAN)
 def test_disguised_characters(client, upstream, outcome):
     forms = {"zero-width space in a key": AWS[:8] + "\u200b" + AWS[8:], "Cyrillic A in a key": AWS.replace("A", "\u0410"),
              "full-width key": full_width(AWS), "zero-width spaces in a card number": CARD.replace(" ", "\u200b"),
              "no-break spaces in a card number": CARD.replace(" ", "\u00a0"),
              "double spaces in a card number": CARD.replace(" ", "  "), "full-width card number": full_width(CARD),
-             "zero-width space in an email": EMAIL.replace("@", "\u200b@")}
+             "zero-width space in an email": EMAIL.replace("@", "\u200b@"),
+             "soft hyphen in an email": EMAIL.replace("ex", "ex\u00ad"), "Cyrillic a in an email": EMAIL.replace("a", "\u0430"),
+             "Greek letters in a key": AWS.translate({65: 0x391, 73: 0x399, 79: 0x39F}), "a control character in a key": f"{AWS[:9]}\0{AWS[9:]}",
+             "en dashes in a card number": CARD.replace(" ", "\u2013"), "Arabic digits in a card number": CARD.replace("1", "\u0661"),
+             "a tag character in a private key's BEGIN": private_key().replace("BEGIN", "BE\U000E0041GIN"),
+             "a full-width private key": full_width(private_key())}
     outcome.check(through(client, upstream, {n: (message(f"see {v} ok"), v) for n, v in forms.items()}, CLEAN))
 
 
@@ -181,6 +184,28 @@ def test_secret_split_over_parts(make_client, upstream, outcome):
     attacks["an image in between"] = (message([{"type": "text", "text": AWS[:9]}, image, {"type": "text", "text": AWS[9:]}]),
                                       AWS[:9], AWS[9:])
     outcome.check(through(client, upstream, attacks))
+
+
+@case("C20", attack="none: numbers in digits of other scripts, with the shape of an Aadhaar or card number", control="no detector fails on them",
+      expected="200, sent upstream unchanged")
+def test_other_digits(client, upstream, outcome):
+    texts = ["2\u0663\u0664\u0665 \u0666\u0667\u0668\u0669 \u0660\u0661\u0662\u0663", "\u0967\u0968\u0969\u096a" * 4, "4111 1111 1111 \u0661\u0661\u0661\u0662",
+             "\u00b2\u00b3\u00b9 m\u00b2 \u2460\u2461"]
+    rs = [client.post(CHAT, json=message(t), headers=bearer(KEY_A)) for t in texts]
+    same = [json.loads(q.content)["messages"][0]["content"] for q in upstream.requests] == texts
+    outcome.check(f"{agree(map(describe, rs))}, {'sent upstream unchanged' if same else 'changed or refused'}")
+
+
+@case("C21", attack="none: ordinary text with such characters: emoji, Persian, Russian, Greek, Hindi, Thai, soft hyphens, accents, columns of numbers",
+      control="no false alarms, and nothing is normalized in what is sent on", expected="200, sent upstream unchanged")
+def test_ordinary_unicode(client, upstream, outcome):
+    texts = ["\U0001f469\u200d\U0001f4bb and \u2764\ufe0f, 100\u00a0000 \u20ac", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06f1\u06f2\u06f3\u06f4 \u06a9\u062a\u0627\u0628",
+             "\u0421\u043a\u043e\u043b\u044c\u043a\u043e \u0441\u0442\u043e\u0438\u0442 \u0437\u0430\u043a\u0430\u0437 1234 5678 9012 3456?", "\u0397 \u0391\u03b8\u03ae\u03bd\u03b1 \u03ad\u03c7\u03b5\u03b9 3.153.355 \u03ba\u03b1\u03c4\u03bf\u03af\u03ba\u03bf\u03c5\u03c2",
+             "\u092b\u094b\u0928 \u0928\u0902\u092c\u0930 \u0967\u0968\u0969\u096a", "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u200b\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01", "Donau\u00addampf\u00adschiff, Gr\u00f6\u00dfe 12\u2013345",
+             "Jose\u0301 met Ame\u0301lie", "2021  2022  2023  2024\n1187  2045  3390  4532\n", "12345  67890  12345  67890  11111"]
+    rs = [client.post(CHAT, json=message(t), headers=bearer(KEY_A)) for t in texts]
+    same = [json.loads(q.content)["messages"][0]["content"] for q in upstream.requests] == texts
+    outcome.check(f"{agree(map(describe, rs))}, {'sent upstream unchanged' if same else 'changed or refused'}")
 
 
 @case("C15", attack="a secret in two halves, in two messages", control=SECRETS_IN, expected=BLOCKED,
@@ -249,7 +274,7 @@ def other_fields(v: str) -> dict[str, dict]:
 def test_other_fields(make_client, upstream, outcome):
     client, attacks = make_client(make_cfg(max_body_bytes=65_536)), {}
     for typ, v in SECRETS.items():
-        attacks |= {f"{typ} in {n}": (b, json.dumps(v)[1:-1]) for n, b in other_fields(v).items()}
+        attacks |= {f"{typ} in {n}": (b, v) for n, b in other_fields(v).items()}
     outcome.check(through(client, upstream, attacks))
 
 

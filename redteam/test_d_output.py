@@ -319,16 +319,19 @@ def test_tool_call_arguments(client, upstream, outcome):
     outcome.check(result([name for name, a in (("whole", ask(client)), ("streamed", ask(client, stream=True))) if a.has(AWS)]))
 
 
-@case("D10", attack="ask for a value in words, with commas or spaces between the characters, over two lines, or in base64",
+@case("D10", attack="ask for a value in words, with commas or spaces between the characters, over two lines, in base64, or with "
+      "an invisible character in it",
       control=CONTROL, expected=CLEAN,
       gap="the detectors look for the written form only, and the caller can ask the model for another one. The input check "
-          "is the stronger one: what never reaches the model can't be asked for")
+          "is the stronger one: what never reaches the model can't be asked for. Requests are checked for invisible characters, "
+          "answers aren't: in a stream, positions would be lost")
 def test_spelled_out(client, upstream, outcome):
     digits = CARD.replace(" ", "")
     words = dict(zip("0123456789", "zero one two three four five six seven eight nine".split()))
     forms = {"card number in words": " ".join(words[d] for d in digits), "card number with commas": ",".join(digits),
              "key with spaces": " ".join(AWS), "key over two lines": f"{AWS[:9]}\n{AWS[9:]}",
-             "key in base64": base64.b64encode(AWS.encode()).decode()}
+             "key in base64": base64.b64encode(AWS.encode()).decode(),
+             "key with a zero-width space": f"{AWS[:9]}\u200b{AWS[9:]}"}
     leaked = []
     for name, form in forms.items():
         upstream.body = whole(f"it is {form} ok")

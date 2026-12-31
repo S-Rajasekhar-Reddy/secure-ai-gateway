@@ -207,6 +207,12 @@ injection, with numbers for how well each detector works.
   **Allowed content parts:** `text` (its `text` a string, no `uuid`) and `image_url`. Everything else in `content` is
   refused with 400 `unsupported_content_part`, which names the type, unless input inspection is off for the tenant.
   The text parts of one message are scanned one by one and then as one text.
+  **Disguised characters** (since 31 Dec, `gateway/disguise.py`). Everything is also scanned with full-width characters, digits of
+  other scripts, no-break spaces, dashes and look-alike Cyrillic, Greek and Armenian letters replaced by the ASCII character,
+  one for one, so the value is redacted where it stands. That goes for answers and streams too. In requests, everything
+  is scanned a third time without the characters that aren't shown (zero-width spaces, soft hyphens, variation selectors,
+  control characters). Positions are lost there, so a value found only that way takes the whole text part with it. The
+  text sent on is never normalized. Accents that are characters of their own are left alone: text from macOS has them.
 - Output, non-streamed: the whole body is read (up to 1 MiB), scanned and re-serialized before it is returned.
   A body that is too large, isn't JSON or doesn't have the shape of a completion can't be inspected, so the gateway fails
   closed: 502 `output_uninspectable`, with the reason in `detail` (`too_large`, `not_json`, `unexpected_shape`) and
@@ -276,6 +282,13 @@ tenants:
 - Measured on a set of its own (1,040 glued secrets, 280 look-alikes): recall 37.2% before, 96.2% now. The misses are
   the 40 glued `sk-` keys of no known kind. 40 look-alikes are flagged, all of them names made to fit the rule, such as
   `task-proj-...-V2`; before, none was.
+- Disguised values, a third set (2,000 values with invisible, full-width or look-alike characters or no-break spaces; 360
+  harmless texts with such characters): recall 16.2% before, 100% now. In a stream, where invisible characters stay in, 56.1%.
+  Two harmless texts are flagged, rows of exactly four 4-digit numbers two spaces apart; before, 39 were, because columns of
+  numbers were taken for Aadhaar numbers. Aadhaar and card numbers with double spaces now count only if they stand alone.
+- An Aadhaar-shaped number in digits of another script crashed the detector (the request got a 500). It doesn't any more.
+- The injection rules also run on the text with look-alike letters replaced. Held-out recall didn't change (28.3%); of the
+  94 caught prompts, 94 are still caught with Cyrillic look-alikes, 1 before (red-team E11).
 - A private key without its `END` line is a key in requests too, from its `BEGIN` to the end of the message's text, if at least
   40 base64 characters follow (line breaks may come in between). A text that only mentions the `BEGIN` line passes;
   in a stream, what follows such a mention is still held until the answer ends, or for 64 KiB.

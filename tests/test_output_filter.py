@@ -96,6 +96,16 @@ def test_stream_cut_off_without_done_is_flushed_by_finish():
     assert text_of(events) == "bye [EMAIL_1]"
 
 
+@pytest.mark.parametrize("value,placeholder", [
+    ("4111\u00a01111\u00a01111\u00a01111", "[CARD_NUMBER_1]"), ("\u0410" + AWS[1:], "[AWS_ACCESS_KEY_1]"),
+    ("".join(chr(ord(c) + 0xFEE0) for c in AWS), "[AWS_ACCESS_KEY_1]"),
+])
+def test_look_alike_characters_in_a_stream(value, placeholder):
+    for size in (1, 5):
+        events, _, _ = run(chunks(f"\u041f\u0440\u0438\u0432\u0435\u0442: {value}, \u0441\u043f\u0430\u0441\u0438\u0431\u043e. " + "x" * 80, size))
+        assert text_of(events) == f"\u041f\u0440\u0438\u0432\u0435\u0442: {placeholder}, \u0441\u043f\u0430\u0441\u0438\u0431\u043e. " + "x" * 80
+
+
 def test_private_key_longer_than_holdback_is_held_and_redacted():
     reply = "Generated key:\n" + PEM + "\nKeep it safe."
     events, f, raw = run(chunks(reply, 16), holdback=64)

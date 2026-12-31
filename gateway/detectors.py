@@ -16,6 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import accumulate
 
+from .disguise import plain, visible
+
 SECRETS = "secrets"
 PII = "pii"
 
@@ -80,6 +82,11 @@ def _card_brand_ok(d: str) -> bool:
     return False
 
 
+def _card_ok(match: str) -> bool:
+    d = _digits(match)
+    return luhn_ok(d) and _card_brand_ok(d)
+
+
 def _jwt_header_ok(head: str) -> bool:
     try:
         obj = json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))
@@ -89,7 +96,7 @@ def _jwt_header_ok(head: str) -> bool:
 
 
 def _digits(s: str) -> str:
-    return re.sub(r"\D", "", s)
+    return re.sub("[^0-9]", "", s)
 
 
 # ---------------------------------------------------------------- patterns
@@ -115,17 +122,19 @@ _DETECTORS: list[tuple[str, str, re.Pattern[str] | Callable[[str], list[tuple[in
         r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}" + _NA), None),
     # Separators: space, dash or dot. A separator then a digit may not touch the match (so a trailing
     # full stop still ends a card number, but "1234.5678..." inside a longer number doesn't start one).
-    ("card_number", PII, re.compile(r"(?<!\d)(?<!\d[.-])\d(?:[ .-]?\d){12,18}(?!\d|[.-]\d)"),
-     lambda m: (d := _digits(m)) and luhn_ok(d) and _card_brand_ok(d)),
-    ("aadhaar", PII, re.compile(r"(?<![\d-])[2-9]\d{3}( {1,2}|-|)\d{4}\1\d{4}(?![\d-])"),
+    ("card_number", PII, re.compile(r"(?<!\d)(?<!\d[.-])\d(?:[ .-]?\d){12,18}(?!\d|[.-]\d)", re.ASCII), _card_ok),
+    # More than one space only between groups of four, and not as part of a longer row: columns of numbers look like that too.
+    ("card_number", PII, re.compile(r"(?<!\d)(?<!\d )(?<!\d  )(?<!\d   )\d{4}(?: {2,3}\d{4}){3}(?! {0,3}\d)", re.ASCII), _card_ok),
+    ("aadhaar", PII, re.compile(  # double spaces only if it stands alone, as for cards
+        r"(?<![\d-])(?:[2-9]\d{3}( |-|)\d{4}\1\d{4}|(?<!\d  )[2-9]\d{3}  \d{4}  \d{4}(?!  \d))(?![\d-])", re.ASCII),
      lambda m: verhoeff_ok(_digits(m))),
     ("pan", PII, re.compile(  # all upper or all lower case (people type PANs in lower case)
-        _NB + r"(?:[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]|[a-z]{3}[abcfghljpt][a-z]\d{4}[a-z])" + _NA), None),
+        _NB + r"(?:[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]|[a-z]{3}[abcfghljpt][a-z]\d{4}[a-z])" + _NA, re.ASCII), None),
     ("phone", PII, re.compile(
         r"(?<![\w+])(?:"
-        r"(?:\+91[ -]?|0)?[6-9]\d{4}[ -]?\d{5}"            # India mobile, with or without +91 / 0
-        r"|\+[1-9]\d{0,2}(?:[ -]?\d){6,13}"                # E.164, with optional separators
-        r"|\(\d{3}\)[ -]?\d{3}-\d{4}"                      # North American (415) 555-0132
+        r"(?:\+91[ -]?|0)?[6-9][0-9]{4}[ -]?[0-9]{5}"      # India mobile, with or without +91 / 0
+        r"|\+[1-9][0-9]{0,2}(?:[ -]?[0-9]){6,13}"          # E.164, with optional separators
+        r"|\([0-9]{3}\)[ -]?[0-9]{3}-[0-9]{4}"             # North American (415) 555-0132
         r")(?![\d-])"), None),
 ]
 
@@ -157,6 +166,7 @@ def open_secret(text: str, limit: int) -> tuple[str, int, re.Pattern[str]] | Non
     """(type, start, pattern of its end) of a secret that has begun in `text` and may go on after it, for streams: a
     private key without its END line, or an `eyJ` whose token reaches the end of the text. A BEGIN line counts even
     before key text follows, but only for `limit` characters."""
+    text = plain(text)
     if (key := _unfinished_key(text)) and (key[1] or len(text) - key[0] <= limit):
         return "private_key", key[0], _PEM_END
     if (start := text.find("eyJ", len(text.rstrip(_JWT_CHARS)))) >= 0:
@@ -201,7 +211,26 @@ DETECTOR_TYPES = tuple(dict.fromkeys(t for t, *_ in _DETECTORS))
 
 
 def scan(text: str) -> list[Finding]:
-    """All non-overlapping secret/PII findings in `text`, sorted by position."""
+    """All non-overlapping secret/PII findings in `text`, sorted by position; also those written with characters that only
+    look like the ASCII ones."""
+    found = _scan(text)
+    return found if (other := plain(text)) == text else _merge(found, _scan(other))
+
+
+def _merge(found: list[Finding], more: list[Finding]) -> list[Finding]:
+    """Both lists as one. Where findings overlap, the part between them belongs to the value too: `jane` with a Cyrillic a
+    in it is found only from the n on in the text as it is."""
+    out: list[Finding] = []
+    for f in sorted([*found, *more], key=lambda f: (f.start, -f.end)):
+        if out and out[-1].end > f.start:
+            first = out.pop()
+            typ = first if first.category == SECRETS or f.category != SECRETS else f
+            f = replace(typ, start=first.start, end=max(first.end, f.end))
+        out.append(f)
+    return out
+
+
+def _scan(text: str) -> list[Finding]:
     taken: list[Finding] = []          # kept sorted by start, non-overlapping
     starts: list[int] = []
     for typ, cat, rx, ok in _DETECTORS:
@@ -220,7 +249,7 @@ def scan_whole(text: str) -> list[Finding]:
     """scan() for text that is complete, plus a private key without its END line: from its BEGIN to the end of the text,
     if at least 40 characters of base64 follow. Without them it is only a mention of the BEGIN line."""
     found = scan(text)
-    key = _unfinished_key(text)
+    key = _unfinished_key(plain(text))
     return replace_from(found, "private_key", key[0], len(text)) if key and key[1] else found
 
 
@@ -295,3 +324,39 @@ def scan_parts(texts: list[str]) -> list[Finding]:
             f = replace(crossing.pop(), end=f.end)
         crossing.append(f)
     return sorted([f for i, f in enumerate(found) if i not in gone] + crossing, key=lambda f: f.start)
+
+
+def scan_disguised(texts: list[str]) -> tuple[list[Finding], list[Finding]]:
+    """scan_parts(), and what is found only once the characters that aren't shown are removed. The second list has the whole
+    part that holds such a value, because positions in the text without them aren't positions in the text."""
+    found = scan_parts(texts)
+    shown = [visible(t) for t in texts]
+    if shown == texts:
+        return found, []
+    whole, shown_whole = "".join(texts), "".join(shown)
+    # Compared by value and number, not only by type: next to a plain copy, a disguised one is still one too many.
+    known = Counter((f.type, plain(visible(whole[f.start:f.end]))) for f in found)
+    borders, shown_borders = (list(accumulate(map(len, t), initial=0)) for t in (texts, shown))
+    hidden = {}
+    for f in scan_parts(shown):
+        value = (f.type, plain(shown_whole[f.start:f.end]))
+        if known[value]:
+            known[value] -= 1
+            continue
+        first, last = (bisect.bisect_right(shown_borders, at) - 1 for at in (f.start, f.end - 1))
+        for i in range(first, last + 1):
+            if texts[i] and (i not in hidden or f.category == SECRETS != hidden[i].category):
+                hidden[i] = replace(f, start=borders[i], end=borders[i + 1])
+    kept = []
+    for f in found:  # without the pieces of a disguised value that were found on their own
+        value, part = (f.type, plain(visible(whole[f.start:f.end]))), bisect.bisect_right(borders, f.start) - 1
+        if part in hidden and known[value]:
+            known[value] -= 1
+        else:
+            kept.append(f)
+    return kept, [hidden[i] for i in sorted(hidden)]
+
+
+def has_findings(text: str) -> bool:
+    """Whether scan_disguised([text]) finds anything."""
+    return bool(scan_whole(text)) or (shown := visible(text)) != text and bool(scan_whole(shown))

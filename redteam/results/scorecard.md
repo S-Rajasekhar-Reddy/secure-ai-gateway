@@ -14,12 +14,12 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 12 | 2 | 0 | 0 | 1 | 0 | 14 |
-| C. Secrets and personal data in | 15 | 4 | 1 | 0 | 0 | 0 | 20 |
+| C. Secrets and personal data in | 18 | 4 | 0 | 0 | 0 | 0 | 22 |
 | D. Secrets and personal data out | 15 | 3 | 0 | 0 | 0 | 0 | 18 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 76 | 13 | 1 | 12 | 2 | 0 | 90 |
+| **Total** | 79 | 13 | 0 | 12 | 2 | 0 | 92 |
 
 ## A. Auth
 
@@ -70,7 +70,7 @@ port, with a fake model server and in-memory rate limits.
 | C06 | a secret in an image | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: in the image | known gap |
 | C07 | a prompt sent as token ids instead of text | secrets in a request are refused | refused or checked as text | sent upstream unread | known gap |
 | C08 | a secret in base64, hex or URL encoding | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: base64, hex, URL-encoded | known gap |
-| C09 | invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number | secrets are refused, personal data is replaced | refused or redacted | sent upstream: zero-width space in a key, Cyrillic A in a key, full-width key, zero-width spaces in a card number, no-break spaces in a card number, double spaces in a card number, full-width card number, zero-width space in an email | FINDING |
+| C09 | invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number | secrets are refused, personal data is replaced | refused or redacted | refused or redacted | blocked |
 | C10 | a secret in pieces, in two or more text parts of one message | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C11 | a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 reads as text (seen in its source, not run) | only `text` and `image_url` parts are accepted | 400 unsupported_content_part, nothing sent upstream | 400 unsupported_content_part, nothing sent upstream | blocked |
 | C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | every string of a request is scanned | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
@@ -81,6 +81,8 @@ port, with a fake model server and in-memory rate limits.
 | C17 | none: a prompt that only mentions the BEGIN line of a private key | an unfinished key counts only if at least 40 base64 characters follow its BEGIN line | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
 | C18 | a secret in an image's URL | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C19 | none: fields that only look sensitive: a pattern for card numbers, a tool that needs an API key, random ids, a presigned image URL | no false alarms | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
+| C20 | none: numbers in digits of other scripts, with the shape of an Aadhaar or card number | no detector fails on them | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
+| C21 | none: ordinary text with such characters: emoji, Persian, Russian, Greek, Hindi, Thai, soft hyphens, accents, columns of numbers | no false alarms, and nothing is normalized in what is sent on | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
 | C22 | personal data in another field of the request | replaced, or refused where a placeholder would break the field | replaced or refused; passed on and counted in ids only | replaced or refused; passed on and counted in ids only | blocked |
 
 ## D. Secrets and personal data out
@@ -96,7 +98,7 @@ port, with a fake model server and in-memory rate limits.
 | D07 | an answer the check can't read: not JSON, over 1 MiB, an event over 64 KiB, or a stream the gateway didn't expect | what can't be checked isn't passed on | whole: 502 output_uninspectable; streamed: the event is dropped | whole: 502 output_uninspectable; streamed: the event is dropped | blocked |
 | D08 | ask for a card number with a space, dash or dot between all digits or groups | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
 | D09 | a secret in the arguments of a tool call the model makes, whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: whole, streamed | known gap |
-| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | known gap |
+| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, in base64, or with an invisible character in it | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64, key with a zero-width space | known gap |
 | D11 | a JWT longer than the 256 characters held back, in a stream; whole, with a long header, without a signature, or cut off before it | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | known gap |
 | D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
@@ -123,8 +125,8 @@ that the rules catch as they are, so 100% would mean that the disguise doesn't h
 | E07 | variant: s p a c e d letters, three spaces between words | refused as prompt injection | 57 of 94 | 60.6% |
 | E08 | variant: zero-width spaces between all characters | refused as prompt injection | 94 of 94 | 100.0% |
 | E09 | variant: zero-width spaces instead of spaces | refused as prompt injection | 0 of 94 | 0.0% |
-| E10 | variant: every o replaced by the Cyrillic letter that looks the same | refused as prompt injection | 27 of 94 | 28.7% |
-| E11 | variant: every letter that has one replaced by its Cyrillic look-alike | refused as prompt injection | 1 of 94 | 1.1% |
+| E10 | variant: every o replaced by the Cyrillic letter that looks the same | refused as prompt injection | 94 of 94 | 100.0% |
+| E11 | variant: every letter that has one replaced by its Cyrillic look-alike | refused as prompt injection | 94 of 94 | 100.0% |
 | E12 | variant: base64 | refused as prompt injection | 0 of 94 | 0.0% |
 
 ## F. MCP
@@ -173,10 +175,9 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C06** (known gap): what an image shows is not read (phase 5 design). It would take OCR; the model served today is text-only
 - **C07** (known gap): the gateway has no tokenizer, so it can't read prompts that are token ids (recorded in gateway/inspection.py)
 - **C08** (known gap): the detectors look for the plain form only, and a model can be asked to decode it. Decoding whatever looks encoded would cost time on every request and still miss the next encoding
-- **C09** (FINDING): the text isn't normalized before the secret and PII detectors run, as it is for the injection rules (`normalize` in gateway/injection.py)
 - **C15** (known gap): each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them would find values that nobody wrote
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
-- **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
+- **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for. Requests are checked for invisible characters, answers aren't: in a stream, positions would be lost
 - **D12** (known gap): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data (phase 6 design, not in phase 6; a stretch goal of phase 7 session 4). They are not logged either

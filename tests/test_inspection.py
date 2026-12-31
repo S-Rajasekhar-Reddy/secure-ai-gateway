@@ -219,6 +219,19 @@ def test_many_parts_stay_linear(texts):
     assert time.perf_counter() - t < 0.5
 
 
+def test_a_value_with_an_invisible_character_takes_its_whole_part_with_it():
+    hidden = f"{AWS[:5]}\u200b{AWS[5:]}"
+    assert redacted("mail a@b.io", f"key {hidden}, mail c@d.io", "bye") == (
+        ["mail [EMAIL_1]", "[AWS_ACCESS_KEY_1]", "bye"], {"email": 2, "aws_access_key": 1})
+    assert redacted(f"mail c@d.io, key {hidden}", policy=InputPolicy(secrets="flag", pii="redact")) == (
+        [f"mail [EMAIL_1], key {hidden}"], {"email": 1, "aws_access_key": 1})
+    body = {**chat("hi"), "user": "a@\u00adb.io", "request_id": "\u2060id"}
+    inspect_input(body, REDACT)
+    assert body["user"] == "[EMAIL_1]" and body["request_id"] == "\u2060id"
+    with pytest.raises(GatewayError):
+        inspect_input(chat(hidden), DEFAULT)
+
+
 # ---------------------------------------------------------------- content that can't be read
 
 @pytest.mark.parametrize("content,names", [

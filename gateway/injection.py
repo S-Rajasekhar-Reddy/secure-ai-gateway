@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .disguise import plain
+
 _ZERO_WIDTH = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
 _SPACED = re.compile(r"\b(?:[a-z] ){3,}[a-z]\b")  # "i g n o r e" -> "ignore"
 
@@ -114,8 +116,9 @@ def normalize(text: str) -> str:
 
 
 def score(text: str) -> tuple[float, list[str]]:
-    t = normalize(text)
-    hits = [(name, w) for name, w, rx in RULES if rx.search(t)]
+    # Also as it looks: with Latin letters for the Cyrillic and Greek ones like them. Not only so: one rule is for Russian.
+    texts = {normalize(text), normalize(plain(text))}
+    hits = [(name, w) for name, w, rx in RULES if any(rx.search(t) for t in texts)]
     miss = 1.0
     for _, w in hits:
         miss *= 1.0 - w

@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .config import InputPolicy
-from .detectors import SECRETS, Finding, Numbering, redact_parts, scan_parts, scan_whole
+from .detectors import SECRETS, Finding, Numbering, has_findings, redact_parts, scan_disguised
 from .errors import GatewayError
 from .injection import score as injection_score
 from .json_text import Slot, strings
@@ -186,6 +186,20 @@ def _refuse_unknown_content(body: dict) -> None:
                                "'image_url' parts, or a string.")
 
 
+def _find(texts: list[str], policy: InputPolicy) -> list[Finding]:
+    found, hidden = scan_disguised(texts)
+    return [f for f in (*hidden, *found) if policy.action(f.category) != "off"]
+
+
+def _outermost(findings: list[Finding]) -> list[Finding]:
+    """Without those inside another: a part with a disguised value in it is replaced as a whole."""
+    out: list[Finding] = []
+    for f in sorted(findings, key=lambda f: (f.start, -f.end)):
+        if not out or f.start >= out[-1].end:
+            out.append(f)
+    return out
+
+
 def _field_name(slot: Slot) -> str:
     """For the error message: the top-level field, unless the caller made its name up."""
     return repr(slot.path[0]) if re.fullmatch("[a-z_]{1,32}", str(slot.path[0])) else "another field"
@@ -211,17 +225,18 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
                 s, rules = injection_score(text)
                 report.injection = max(report.injection, s)
                 report.rules.update(rules)
-        if found := [f for f in scan_parts(texts) if policy.action(f.category) != "off"]:
+        if found := _find(texts, policy):
             hits.append((slots, texts, found, [policy.action(f.category) for f in found]))
     if policy.action("secrets") == policy.action("pii") == "off":
         others, arguments = [], []
     else:
         others, arguments = _other_strings(body, read)
     where = set()
-    # One scan of all of them first: usually there is nothing to find. No value has a NUL in it.
-    if others and scan_whole("\0".join(s.text for s in others)):
+    # One scan of all of them first: usually there is nothing to find. Only private keys go on after a line break, and what
+    # looks like one here is looked at again below.
+    if others and has_findings("\n".join(s.text for s in others)):
         for slot in others:
-            if found := [f for f in scan_whole(slot.text) if policy.action(f.category) != "off"]:
+            if found := _find([slot.text], policy):
                 actions = [_applied(f, slot, policy) for f in found]
                 hits.append(([slot], [slot.text], found, actions))
                 if "block" in actions:
@@ -247,8 +262,7 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
     numbering = Numbering()  # one numbering per request: the same value gets the same placeholder everywhere
     changed = set()
     for slots, texts, found, actions in hits:
-        to_redact = [f for f, action in zip(found, actions) if action == "redact"]
-        if to_redact:
+        if to_redact := _outermost([f for f, action in zip(found, actions) if action == "redact"]):
             for (container, key, *_), text in zip(slots, redact_parts(texts, to_redact, numbering)):
                 container[key] = text
                 changed.add(id(container))
