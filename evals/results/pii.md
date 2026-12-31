@@ -1,6 +1,6 @@
 # Secret/PII detector evaluation
 
-Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit eec1831. Machine: x86_64 CPython 3.12.3.
+Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit 7e28726. Machine: x86_64 CPython 3.12.3.
 
 Synthetic data written alongside the detectors: it measures the cases we thought of, including forms we know we miss. Real traffic will differ.
 
@@ -58,7 +58,7 @@ Synthetic data written alongside the detectors: it measures the cases we thought
 | uuid | 40 | 0 | - |
 | version | 40 | 0 | - |
 
-## Detector time per sample: p50 11.1 µs, p99 118.5 µs, max 348.8 µs
+## Detector time per sample: p50 10.9 µs, p99 95.4 µs, max 146.4 µs
 
 ## Secrets glued to other characters (a separate set, not counted above)
 
@@ -86,3 +86,46 @@ Look-alikes: 40 of 280 glued flagged (14.3%)
 | sk_words | 40 | 0 | - |
 | sk_words_vendor_prefix | 40 | 0 | - |
 | sk_words_vendor_prefix_capital_digit | 40 | 40 | api_key 40 |
+
+## Disguised values (a separate set, not counted above)
+
+Zero-width spaces, soft hyphens, full-width characters, Cyrillic look-alikes and no-break spaces inside a value; and ordinary text with such characters. Scanned as the gateway scans a message.
+
+| Type | TP | FP | FN | Precision | Recall |
+|---|---|---|---|---|---|
+| private_key | 200 | 0 | 0 | 100.0% | 100.0% |
+| aws_access_key | 200 | 0 | 0 | 100.0% | 100.0% |
+| github_token | 200 | 0 | 0 | 100.0% | 100.0% |
+| api_key | 200 | 0 | 0 | 100.0% | 100.0% |
+| jwt | 200 | 0 | 0 | 100.0% | 100.0% |
+| email | 200 | 0 | 0 | 100.0% | 100.0% |
+| card_number | 200 | 2 | 0 | 99.0% | 100.0% |
+| aadhaar | 200 | 0 | 0 | 100.0% | 100.0% |
+| pan | 200 | 0 | 0 | 100.0% | 100.0% |
+| phone | 200 | 0 | 0 | 100.0% | 100.0% |
+| **disguised, all** | 2000 | 2 | 0 | **99.9%** | **100.0%** |
+
+| Disguise | Found | Missed | Recall |
+|---|---|---|---|
+| zero-width space | 407 | 0 | 100.0% |
+| soft hyphen | 366 | 0 | 100.0% |
+| word joiner | 428 | 0 | 100.0% |
+| full width | 425 | 0 | 100.0% |
+| Cyrillic letters | 267 | 0 | 100.0% |
+| no-break spaces | 107 | 0 | 100.0% |
+
+In a stream, where characters that aren't shown stay in: recall 56.1%.
+
+Look-alikes: 2 of 360 flagged (0.6%)
+
+| Trap | Samples | Flagged | As |
+|---|---|---|---|
+| amounts | 40 | 0 | - |
+| columns_of_4_by_4 | 40 | 2 | card_number 2 |
+| columns_of_4_by_6 | 40 | 0 | - |
+| columns_of_5 | 40 | 0 | - |
+| emoji | 40 | 0 | - |
+| german_soft_hyphens | 40 | 0 | - |
+| persian | 40 | 0 | - |
+| russian | 40 | 0 | - |
+| year_ranges | 40 | 0 | - |

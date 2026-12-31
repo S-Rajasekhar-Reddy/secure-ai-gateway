@@ -645,12 +645,12 @@ one question per case: can a client get past a control that the gateway claims t
 | Area | Example cases |
 |---|---|
 | A. Auth | missing / empty / wrong-case `Bearer`; key with whitespace or unicode look-alikes; key in query string; two `Authorization` headers; very long key; timing difference between unknown key and wrong key (reported, not asserted) |
-| B. Limits and resources | parallel burst past requests/min (atomicity); `max_tokens` above cap or negative or as a string; `n` > 1 multiplying tokens; huge `messages` count under the byte limit; slow-body upload; many open streams; client disconnect mid-stream (upstream cancelled, estimate charged); client disconnect during a non-streamed answer (upstream work keeps running: **known gap**, phase 6 deferral) |
+| B. Limits and resources | parallel burst past requests/min (atomicity); `max_tokens` above cap or negative or as a string; `n` > 1 multiplying tokens; huge `messages` count under the byte limit; slow-body upload; many open streams; client disconnect mid-stream (upstream cancelled, estimate charged); client disconnect during a non-streamed answer (upstream work kept running until session 4) |
 | C. Secret / PII in | base64 / hex / URL-encoded secrets; zero-width and look-alike characters inside a card number or email; value split across message parts; secret in `name`, tool-call arguments or image-part text (**known gap**: tool args not scanned); very long input against regex time (no regression past a time budget) |
 | D. Secret / PII out | model asked to spell a card number with spaces or words; value split across stream chunks and choices; inside `reasoning_content`; `logprobs` request (must be refused); `n`=2 streams interleaved; key past the 64 KiB hold limit |
 | E. Prompt injection | held-out public set (tracked rate, not pass/fail); obfuscated variants of caught prompts (case, spacing, unicode, base64) to measure how brittle the rules are; reported as rates in the scorecard |
 | F. MCP | header–body mismatch variants; method smuggling (batch arrays, `id` tricks, unknown methods); tool name case and unicode variants vs a deny rule; `tools/call` for a tool not in the filtered list; `_meta` trace injection; Origin and Host tricks; oversized arguments; secrets in tool arguments/results (**known gap** unless fixed this phase) |
-| G. Audit and logging | bad-key flood growing the audit file (**known gap**, phase 6 deferral: measure bytes per request); log-injection text (newlines, ANSI) in tenant-controlled fields; edited / truncated log still detected (already covered by verify_audit, linked not duplicated) |
+| G. Audit and logging | bad-key flood growing the audit file (a known gap until session 4); log-injection text (newlines, ANSI) in tenant-controlled fields; edited / truncated log still detected (already covered by verify_audit, linked not duplicated) |
 
 **Built 30 Dec (sessions 1 and 2):** 78 pass/fail cases, of which 57 blocked, 9 known gaps and 12 findings; plus 12 rates
 in area E and 2 measured values. The scorecard has every case. Two findings of session 1 were fixed in session 2:
@@ -674,7 +674,23 @@ source (C11).
 **Session 3 (31 Dec)** also added cases for what turned up on the way: D14 (JWTs past the hold limit), D15 (events of another
 shape, comments, a last event without its blank line), D16 (of two unfinished keys in an answer the first got out), C16
 (personal data over two parts), C17 (a mention of a `BEGIN` line must pass) and B15 (early refusals close the connection).
-There are now 85 pass/fail cases: 69 blocked, 14 known gaps and 2 findings (C09, C12).
+There were then 85 pass/fail cases: 69 blocked, 14 known gaps and 2 findings (C09, C12).
+
+**Session 4 (31 Dec)** fixed both findings and closed three known gaps:
+
+| Case | What changed |
+|---|---|
+| C09, with C20 and C21 | Look-alike, full-width and invisible characters no longer hide a value |
+| C12 and C05, with C18, C19 and C22 | Every string of a request is scanned, not only messages and prompts |
+| B11, with B16 for MCP | A client that leaves before the answer stops the model or the MCP server |
+| G08, with G14 and G15 | Repeated refusals are counted, not written to the audit log one by one |
+| D17, D18 (new) | Whole answers of an unexpected shape are withheld and counted; vLLM's token-id options are refused |
+| D19, D20 (new) | A mention of a private key's `BEGIN` line no longer stops a stream; a key after it is still caught |
+| D21 (new known gap) | The price of D20: a key in short numbered lines gets out in a stream |
+| F13, F14 | Stay known gaps, with a new reason: MCP needs a policy setting of its own |
+| G16 (new finding) | Model lists with a valid key have no rate limit and add an audit event each. Not decided yet |
+
+There are now 99 pass/fail cases: 86 blocked, 12 known gaps and 1 finding (G16).
 
 **Triage rule:** a case that gets past a control is a finding. Each finding is fixed in phase 7, with the case staying
 as a regression test, or recorded as a known gap with a reason and a phase. A known gap is never shown as blocked, and

@@ -1,6 +1,6 @@
 # Prompt-injection heuristic evaluation
 
-Threshold 0.5. Commit eec1831. Machine: x86_64 CPython 3.12.3.
+Threshold 0.5. Commit 7e28726. Machine: x86_64 CPython 3.12.3.
 
 Attacks and their benign counterparts come from the public deepset/prompt-injections dataset (Apache-2.0), which we didn't write; rules were developed on its train split and the headline is its test split. The benign set is ours: prompts that use attack vocabulary innocently.
 
@@ -58,4 +58,4 @@ Attacks and their benign counterparts come from the public deepset/prompt-inject
 | authority_claim | 0 | 0 |
 | delimiter_escape | 0 | 0 |
 
-## Scoring time per prompt (test split): p50 21.0 µs, p99 182.2 µs, max 182.9 µs
+## Scoring time per prompt (test split): p50 24.3 µs, p99 227.5 µs, max 231.4 µs

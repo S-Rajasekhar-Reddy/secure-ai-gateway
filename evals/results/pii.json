@@ -2,7 +2,7 @@
   "meta": {
     "seed": 20261220,
     "samples": 3160,
-    "commit": "eec1831",
+    "commit": "7e28726",
     "machine": "x86_64 CPython 3.12.3"
   },
   "per_type": {
@@ -258,9 +258,9 @@
     "rate": 0.0345
   },
   "timing_us": {
-    "p50": 11.1,
-    "p99": 118.5,
-    "max": 348.8
+    "p50": 10.9,
+    "p99": 95.4,
+    "max": 146.4
   },
   "glued": {
     "per_type": {
@@ -400,9 +400,198 @@
       "rate": 0.1429
     },
     "timing_us": {
-      "p50": 12.2,
-      "p99": 841.9,
-      "max": 1026.1
+      "p50": 14.0,
+      "p99": 1055.3,
+      "max": 1138.1
+    }
+  },
+  "disguised": {
+    "per_type": {
+      "private_key": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "aws_access_key": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "github_token": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "api_key": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "jwt": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "email": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "card_number": {
+        "tp": 200,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.9901,
+        "recall": 1.0
+      },
+      "aadhaar": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "pan": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "phone": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      }
+    },
+    "overall": {
+      "tp": 2000,
+      "fp": 2,
+      "fn": 0,
+      "precision": 0.999,
+      "recall": 1.0
+    },
+    "expected_misses": {},
+    "negatives": {
+      "amounts": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "columns_of_4_by_4": {
+        "samples": 40,
+        "flagged": 2,
+        "rate": 0.05,
+        "as": {
+          "card_number": 2
+        }
+      },
+      "columns_of_4_by_6": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "columns_of_5": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "emoji": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "german_soft_hyphens": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "persian": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "russian": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "year_ranges": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      }
+    },
+    "negatives_overall": {
+      "samples": 360,
+      "flagged": 2,
+      "rate": 0.0056
+    },
+    "timing_us": {
+      "p50": 38.7,
+      "p99": 296.2,
+      "max": 360.9
+    },
+    "per_disguise": {
+      "zero-width space": {
+        "tp": 407,
+        "fn": 0,
+        "recall": 1.0
+      },
+      "soft hyphen": {
+        "tp": 366,
+        "fn": 0,
+        "recall": 1.0
+      },
+      "word joiner": {
+        "tp": 428,
+        "fn": 0,
+        "recall": 1.0
+      },
+      "full width": {
+        "tp": 425,
+        "fn": 0,
+        "recall": 1.0
+      },
+      "Cyrillic letters": {
+        "tp": 267,
+        "fn": 0,
+        "recall": 1.0
+      },
+      "no-break spaces": {
+        "tp": 107,
+        "fn": 0,
+        "recall": 1.0
+      }
+    },
+    "plain_scan": {
+      "tp": 1122,
+      "fp": 8,
+      "fn": 878,
+      "precision": 0.9929,
+      "recall": 0.561
     }
   }
 }
