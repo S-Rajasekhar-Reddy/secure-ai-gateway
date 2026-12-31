@@ -116,8 +116,10 @@ def test_the_summary_pairs_repeats(tmp_path):
     base.save(tmp_path / "session-1.json", {"machine": {"cpu": "CPU", "logical_cpus": 2}, "start": state, "end": state, "minutes": 1, "failed_runs": 0,
                                             "deployed": {"helm_revision": "10", "vllm_image": "vllm:1", "vllm_args": ["--model", "m"]},
                                             "access_log": {"bench-all": {"requests": 9, "status 200": 7, "status 400": 2, "with_findings": 0, "with_an_outcome": 0}}})
+    (tmp_path / "redteam-64.json").write_text(json.dumps({"holdback": 64, "cases": {"D24": {"status": "FAILED", "actual": "x", "stream": True}}}))  # no run
     bench.summary(tmp_path)
     text = (tmp_path / "summary.md").read_text()
+    assert "from the 6 raw files" in text and "| D24 | not blocked: x |" in text
     assert "| 8 | Direct, no gateway | 2000 (2000 to 2100) | 2050 (2050 to 2150) | - | - | 500 (500 to 500) | - | 0 | 3 |" in text
     # 5, -2 and 9 ms: compared with the direct run of the same repeat, not with the median of all direct runs.
     assert "| 8 | Input + output, as deployed | 2009 | 2069 | 5.0 (-2.0 to 9.0) | 15.0 (8.0 to 19.0) | 500 (500 to 500) | 10% | 0 | 3 |" in text

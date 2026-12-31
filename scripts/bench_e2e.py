@@ -265,7 +265,7 @@ def summary(folder: Path, which: str = "main") -> int:
     cells, _, heading = SETS[which]
     levels = sorted({c for x in cells.values() for c in x})
     runs: dict[tuple, dict[int, dict]] = {}
-    for f in sorted(folder.glob("r*-*.json")):
+    for f in sorted(folder.glob("r[0-9]*-*.json")):
         x = json.loads(f.read_text())
         runs.setdefault((x["kind"], x["clients"], x["setting"]), {})[x["repeat"]] = x
     if not runs:
@@ -320,6 +320,7 @@ def summary(folder: Path, which: str = "main") -> int:
             f"{name} {min(c[k] for c in clocks):.0f} to {max(c[k] for c in clocks):.0f} {unit}" for k, name, unit in
             (("clocks.sm", "clock", "MHz"), ("power.draw", "power", "W"), ("temperature.gpu", "temperature", "°C"))))
     lines.append(f"- CPU of the load generator: at most {max(x['load_cpu_share'] for x in every):.0%} of one core")
+    refused = sum(w != 200 for s in {s for _, s in cells} for w in SETTINGS[s][2])
     for s in sessions:
         for when in ("start", "end"):
             if x := s.get(when):
@@ -332,7 +333,7 @@ def summary(folder: Path, which: str = "main") -> int:
         log = s.get("access_log", {})
         lines.append(f"- {s.get('failed_runs', '?')} failed runs, {s.get('minutes', '?')} minutes. The gateway's access log: "
                      f"{sum(c['requests'] for c in log.values()):,} requests of the bench tenants, "
-                     f"{sum(n for c in log.values() for k, n in c.items() if k.startswith('status ') and k != 'status 200')} without status 200 (the probes are 3), "
+                     f"{sum(n for c in log.values() for k, n in c.items() if k.startswith('status ') and k != 'status 200')} without status 200 (the probes are {refused}), "
                      f"{sum(c['with_findings'] for c in log.values())} with something to redact, {sum(c['with_an_outcome'] for c in log.values())} cut off")
     (folder / "summary.md").write_text("\n".join(lines) + "\n")
     print((folder / "summary.md").read_text())

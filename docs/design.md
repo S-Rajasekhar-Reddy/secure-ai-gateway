@@ -872,6 +872,25 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 
   Then pick the default from the data and document the trade-off. The setting stays configurable. No change unless
   the numbers support one.
+  - **Measured (31 Dec: `make redteam-holdback`, `make bench-holdback-k3s`, `bench/results/phase8/holdback/summary.md`, 24 runs, none
+    failed).** A tenant can have its own `inspection.stream_holdback_chars`, so one deployment served all three sizes. First text of a stream, added to the p50
+    (median of 3 repeats, lowest to highest):
+
+    | Holdback | 1 client | 8 clients | Red-team case D24 (the longest forms of a value, in pieces) |
+    |---|---|---|---|
+    | 64 | 185.2 ms (184.9 to 185.4) | 189.9 ms (189.7 to 190.3) | a fine-grained GitHub token (93 characters) is returned whole; also the start of an email with 64 characters before the @, and the glued key |
+    | 128 | 401.8 ms (401.2 to 402.0) | 417.1 ms (416.4 to 417.4) | only the glued key is returned |
+    | 256 | 837.3 ms (836.5 to 838.1) | 872.2 ms (868.3 to 875.6) | blocked |
+
+  - The total time can't be told from vLLM's own variation at any size. Every other case gives the same result at all three sizes, because
+    the values in them are short, or are held by the rules for private keys and JWTs, which don't depend on the holdback.
+  - **Why size matters:** a value is held from the moment it can be recognised, so the holdback has to be longer than what comes before that moment. For a
+    fine-grained GitHub token that is all 93 characters. The glued key is made up: an `sk-proj-` key right after a word, without a digit or a capital
+    in its first 160 characters.
+  - **Recommendation (Sai decides; the default is unchanged): 128.** It halves the wait and still catches every real format the detectors know, with 35
+    characters to spare over the longest one. It gives up the glued key, and emails with more than 64 characters before the @, which the standard doesn't
+    allow. 64 isn't an option, because it returns a real kind of token. A detector that needs more than 128 characters to recognise something would
+    need a new look at this; D24 is the place to add its value.
 - **Behind a proxy or ingress:**
   - **Trusted proxies:** today `X-Forwarded-For` is ignored, so behind an ingress every client shares one address,
     one bad-key count and one keyed hash in the audit log. Add a chart value for trusted proxies (uvicorn's
@@ -944,7 +963,7 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
 
 - Rate limiting when Redis is down: decided fail-closed (503) by default, `rate_limit.on_limiter_error: open` to switch. Alerting comes with the OpenTelemetry work.
 - Where redaction runs for streamed output: decided (20 Dec) a holdback window of `stream_holdback_chars`, built the same day; see the phase 5 design.
-- How long that window should be (open, for phase 8): at 256 characters the first text of a stream comes about 0.9 s later with P1's model, and 1.1 s
+- How long that window should be (measured in phase 8, 128 recommended, Sai decides): at 256 characters the first text of a stream comes about 0.9 s later with P1's model, and 1.1 s
   with 32 clients. A shorter window shows text sooner, but lets through secrets that are split over its edge.
 - Scaling out with the audit log on (open): one worker is the ceiling (its CPU, not the audit log), and the chart allows one replica then, because one pod
   mounts the audit volume.

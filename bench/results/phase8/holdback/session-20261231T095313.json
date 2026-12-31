@@ -1,0 +1,477 @@
+{
+ "commit": "dea1c9e678b53dc1b95dbf231d8df61bd53287ee",
+ "machine": {
+  "cpu": "AMD Ryzen 9 9955HX3D 16-Core Processor",
+  "logical_cpus": 32,
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "wsl2": true,
+  "governor": "not visible",
+  "python": "3.12.3",
+  "packages": {
+   "uvicorn": "0.58.0",
+   "uvloop": "0.24.0",
+   "httptools": "0.9.0",
+   "httpx": "0.29.0",
+   "starlette": "1.11.2",
+   "fastapi": "0.170.4",
+   "redis": "8.2.1",
+   "opentelemetry-sdk": "1.46.2"
+  },
+  "redis_server": "Redis server v=7.4.12"
+ },
+ "deployed": {
+  "gateway_image": "secure-ai-gateway:dea1c9e",
+  "helm_revision": "11",
+  "vllm_image": "vllm/vllm-openai:v0.33.0",
+  "vllm_args": [
+   "--model",
+   "Qwen/Qwen3-8B-FP8",
+   "--max-model-len",
+   "8192",
+   "--gpu-memory-utilization",
+   "0.85",
+   "--otlp-traces-endpoint",
+   "http://otel-collector.monitoring.svc.cluster.local:4317"
+  ]
+ },
+ "start": {
+  "at": "2026-12-31T09:53:12+0000",
+  "load_average": [
+   1.32373046875,
+   0.98388671875,
+   0.85400390625
+  ],
+  "top_cpu": [
+   {
+    "process": "k3s-server",
+    "cpu_percent": 11.5
+   },
+   {
+    "process": "MainThread",
+    "cpu_percent": 3.5
+   },
+   {
+    "process": "envoy",
+    "cpu_percent": 3.0
+   },
+   {
+    "process": "VLLM::EngineCor",
+    "cpu_percent": 2.0
+   },
+   {
+    "process": "containerd",
+    "cpu_percent": 1.5
+   }
+  ],
+  "power_plan": "Balanced",
+  "on_ac": true,
+  "gpu": {
+   "clocks.sm": 502.0,
+   "power.draw": 20.27,
+   "temperature.gpu": 59.0,
+   "utilization.gpu": 1.0
+  },
+  "pods": [
+   {
+    "pod": "default/envoy-ai-gateway-token-ratelimit-tesetupstream-9cd6c745f-qwx5f",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "default/gateway-bench-e2e-np2h6-cwvf6",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/gateway-bench-e2e-tc294-dfhn9",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/gateway-bench-e2e-wx4r5-hsrf7",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/mcp-demo-78b5c98694-c56m5",
+    "phase": "Running",
+    "restarts": 1
+   },
+   {
+    "pod": "default/secure-ai-gateway-8c8b8dcc4-7pbff",
+    "phase": "Running",
+    "restarts": 0
+   },
+   {
+    "pod": "default/secure-ai-gateway-redis-5fcc598555-d786g",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-b7j6k",
+    "phase": "Failed",
+    "restarts": 0
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-bw6cm",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-hwxdg",
+    "phase": "Failed",
+    "restarts": 0
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-rq5r4",
+    "phase": "Running",
+    "restarts": 0
+   },
+   {
+    "pod": "envoy-ai-gateway-system/ai-gateway-controller-d4749d4d-lrcjs",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "envoy-gateway-system/envoy-default-envoy-ai-gateway-token-ratelimit-e3ed7007-755jfnp",
+    "phase": "Running",
+    "restarts": 12
+   },
+   {
+    "pod": "envoy-gateway-system/envoy-gateway-867b7df877-g5xpv",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "envoy-gateway-system/envoy-ratelimit-fc75c869b-gb2rc",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "keda/keda-admission-webhooks-854b484d8f-d7x26",
+    "phase": "Running",
+    "restarts": 16
+   },
+   {
+    "pod": "keda/keda-operator-5d6bbf986c-74qb7",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "keda/keda-operator-metrics-apiserver-54dffdb987-s56jl",
+    "phase": "Running",
+    "restarts": 16
+   },
+   {
+    "pod": "kube-system/coredns-577d995dff-xxxch",
+    "phase": "Running",
+    "restarts": 20
+   },
+   {
+    "pod": "kube-system/helm-install-gateway-api-crd-g589j",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "kube-system/local-path-provisioner-56c6584955-wp8n8",
+    "phase": "Running",
+    "restarts": 20
+   },
+   {
+    "pod": "kube-system/metrics-server-778c4649b4-w4mjb",
+    "phase": "Running",
+    "restarts": 20
+   },
+   {
+    "pod": "kube-system/nvidia-device-plugin-daemonset-6rl27",
+    "phase": "Running",
+    "restarts": 16
+   },
+   {
+    "pod": "monitoring/alertmanager-kps-kube-prometheus-stack-alertmanager-0",
+    "phase": "Running",
+    "restarts": 34
+   },
+   {
+    "pod": "monitoring/kps-grafana-8578658755-9sq8t",
+    "phase": "Running",
+    "restarts": 51
+   },
+   {
+    "pod": "monitoring/kps-kube-prometheus-stack-operator-597c48dc56-v4jf2",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/kps-kube-state-metrics-dc46747f8-9g94c",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/kps-prometheus-node-exporter-rpgbp",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/nvidia-gpu-exporter-5dkp5",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/otel-collector-76cc587564-hlj5m",
+    "phase": "Running",
+    "restarts": 1
+   },
+   {
+    "pod": "monitoring/prometheus-kps-kube-prometheus-stack-prometheus-0",
+    "phase": "Running",
+    "restarts": 34
+   },
+   {
+    "pod": "monitoring/tempo-0",
+    "phase": "Running",
+    "restarts": 3
+   },
+   {
+    "pod": "redis-system/redis-c7c9f967c-tpkdj",
+    "phase": "Running",
+    "restarts": 6
+   }
+  ]
+ },
+ "end": {
+  "at": "2026-12-31T10:22:13+0000",
+  "load_average": [
+   1.11962890625,
+   1.3515625,
+   1.40673828125
+  ],
+  "top_cpu": [
+   {
+    "process": "k3s-server",
+    "cpu_percent": 12.5
+   },
+   {
+    "process": "containerd",
+    "cpu_percent": 3.5
+   },
+   {
+    "process": "MainThread",
+    "cpu_percent": 3.5
+   },
+   {
+    "process": "prometheus",
+    "cpu_percent": 2.5
+   },
+   {
+    "process": "envoy",
+    "cpu_percent": 2.0
+   }
+  ],
+  "power_plan": "Balanced",
+  "on_ac": true,
+  "gpu": {
+   "clocks.sm": 397.0,
+   "power.draw": 17.64,
+   "temperature.gpu": 63.2,
+   "utilization.gpu": 1.0
+  },
+  "pods": [
+   {
+    "pod": "default/envoy-ai-gateway-token-ratelimit-tesetupstream-9cd6c745f-qwx5f",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "default/gateway-bench-e2e-fmtk4-99fjk",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/gateway-bench-e2e-np2h6-cwvf6",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/gateway-bench-e2e-tc294-dfhn9",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/gateway-bench-e2e-wx4r5-hsrf7",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/mcp-demo-78b5c98694-c56m5",
+    "phase": "Running",
+    "restarts": 1
+   },
+   {
+    "pod": "default/secure-ai-gateway-8c8b8dcc4-7pbff",
+    "phase": "Running",
+    "restarts": 0
+   },
+   {
+    "pod": "default/secure-ai-gateway-redis-5fcc598555-d786g",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-b7j6k",
+    "phase": "Failed",
+    "restarts": 0
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-bw6cm",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-hwxdg",
+    "phase": "Failed",
+    "restarts": 0
+   },
+   {
+    "pod": "default/vllm-6b5bc997cd-rq5r4",
+    "phase": "Running",
+    "restarts": 0
+   },
+   {
+    "pod": "envoy-ai-gateway-system/ai-gateway-controller-d4749d4d-lrcjs",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "envoy-gateway-system/envoy-default-envoy-ai-gateway-token-ratelimit-e3ed7007-755jfnp",
+    "phase": "Running",
+    "restarts": 12
+   },
+   {
+    "pod": "envoy-gateway-system/envoy-gateway-867b7df877-g5xpv",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "envoy-gateway-system/envoy-ratelimit-fc75c869b-gb2rc",
+    "phase": "Running",
+    "restarts": 6
+   },
+   {
+    "pod": "keda/keda-admission-webhooks-854b484d8f-d7x26",
+    "phase": "Running",
+    "restarts": 16
+   },
+   {
+    "pod": "keda/keda-operator-5d6bbf986c-74qb7",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "keda/keda-operator-metrics-apiserver-54dffdb987-s56jl",
+    "phase": "Running",
+    "restarts": 16
+   },
+   {
+    "pod": "kube-system/coredns-577d995dff-xxxch",
+    "phase": "Running",
+    "restarts": 20
+   },
+   {
+    "pod": "kube-system/helm-install-gateway-api-crd-g589j",
+    "phase": "Succeeded",
+    "restarts": 0
+   },
+   {
+    "pod": "kube-system/local-path-provisioner-56c6584955-wp8n8",
+    "phase": "Running",
+    "restarts": 20
+   },
+   {
+    "pod": "kube-system/metrics-server-778c4649b4-w4mjb",
+    "phase": "Running",
+    "restarts": 20
+   },
+   {
+    "pod": "kube-system/nvidia-device-plugin-daemonset-6rl27",
+    "phase": "Running",
+    "restarts": 16
+   },
+   {
+    "pod": "monitoring/alertmanager-kps-kube-prometheus-stack-alertmanager-0",
+    "phase": "Running",
+    "restarts": 34
+   },
+   {
+    "pod": "monitoring/kps-grafana-8578658755-9sq8t",
+    "phase": "Running",
+    "restarts": 51
+   },
+   {
+    "pod": "monitoring/kps-kube-prometheus-stack-operator-597c48dc56-v4jf2",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/kps-kube-state-metrics-dc46747f8-9g94c",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/kps-prometheus-node-exporter-rpgbp",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/nvidia-gpu-exporter-5dkp5",
+    "phase": "Running",
+    "restarts": 17
+   },
+   {
+    "pod": "monitoring/otel-collector-76cc587564-hlj5m",
+    "phase": "Running",
+    "restarts": 1
+   },
+   {
+    "pod": "monitoring/prometheus-kps-kube-prometheus-stack-prometheus-0",
+    "phase": "Running",
+    "restarts": 34
+   },
+   {
+    "pod": "monitoring/tempo-0",
+    "phase": "Running",
+    "restarts": 3
+   },
+   {
+    "pod": "redis-system/redis-c7c9f967c-tpkdj",
+    "phase": "Running",
+    "restarts": 6
+   }
+  ]
+ },
+ "minutes": 29.1,
+ "failed_runs": 0,
+ "access_log": {
+  "bench-all": {
+   "requests": 686,
+   "status 400": 2,
+   "with_findings": 0,
+   "with_an_outcome": 0,
+   "status 200": 684
+  },
+  "bench-hold-128": {
+   "requests": 686,
+   "status 400": 2,
+   "with_findings": 0,
+   "with_an_outcome": 0,
+   "status 200": 684
+  },
+  "bench-hold-64": {
+   "requests": 686,
+   "status 400": 2,
+   "with_findings": 0,
+   "with_an_outcome": 0,
+   "status 200": 684
+  }
+ }
+}

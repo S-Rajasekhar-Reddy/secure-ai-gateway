@@ -231,7 +231,8 @@ inspection off.
   the gateway waits for that much text before it lets any go, so the wait depends on how fast the model writes. The fast fake model
   hides most of it (257.8 ms). The total time stays the same.
 - **The holdback is a trade-off that is still open.** A shorter window would show text sooner, but let through secrets that are
-  split at its edge. Whether 256 is the right size is a question for phase 8.
+  split at its edge. Phase 8 measured 64, 128 and 256 characters ([results](bench/results/phase8/holdback/summary.md)): the first text comes 185,
+  402 and 837 ms later with 1 client. With 64 a 93-character GitHub token got through. The default is still 256.
 - **Everything shares one laptop:** load, gateway, Redis, Collector and vLLM (AMD Ryzen 9 9955HX3D, RTX 5080 Laptop GPU with 16 GB, WSL2,
   power plan Balanced, on AC). Compare the rows with each other; don't take the figures over to other hardware. vLLM
   had the prompt in its prefix cache, so the first-text times are a best case. With 1 client the p99 is simply the slowest of about 39
