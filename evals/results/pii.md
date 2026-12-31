@@ -1,6 +1,6 @@
 # Secret/PII detector evaluation
 
-Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit 3f07f3a. Machine: x86_64 CPython 3.12.3.
+Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit eec1831. Machine: x86_64 CPython 3.12.3.
 
 Synthetic data written alongside the detectors: it measures the cases we thought of, including forms we know we miss. Real traffic will differ.
 
@@ -58,4 +58,31 @@ Synthetic data written alongside the detectors: it measures the cases we thought
 | uuid | 40 | 0 | - |
 | version | 40 | 0 | - |
 
-## Detector time per sample: p50 10.6 µs, p99 85.9 µs, max 173.3 µs
+## Detector time per sample: p50 11.1 µs, p99 118.5 µs, max 348.8 µs
+
+## Secrets glued to other characters (a separate set, not counted above)
+
+`key_AKIA...`, `AKIA..._old` and so on; and words and random strings with the same beginnings.
+
+| Type | TP | FP | FN | Precision | Recall |
+|---|---|---|---|---|---|
+| private_key | 200 | 0 | 0 | 100.0% | 100.0% |
+| aws_access_key | 200 | 0 | 0 | 100.0% | 100.0% |
+| github_token | 200 | 0 | 0 | 100.0% | 100.0% |
+| api_key | 200 | 40 | 40 | 83.3% | 83.3% |
+| jwt | 200 | 0 | 0 | 100.0% | 100.0% |
+| **glued, all** | 1000 | 40 | 40 | **96.2%** | **96.2%** |
+
+40 of the misses are a known gap: `sk-` keys of no known kind, which need a word boundary (0 detected anyway).
+
+Look-alikes: 40 of 280 glued flagged (14.3%)
+
+| Trap | Samples | Flagged | As |
+|---|---|---|---|
+| base32_10k | 40 | 0 | - |
+| base32_with_akia | 40 | 0 | - |
+| base64_10k | 40 | 0 | - |
+| base64url_json | 40 | 0 | - |
+| sk_words | 40 | 0 | - |
+| sk_words_vendor_prefix | 40 | 0 | - |
+| sk_words_vendor_prefix_capital_digit | 40 | 40 | api_key 40 |

@@ -12,8 +12,8 @@ def b64url(obj: dict) -> str:
     return base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode().rstrip("=")
 
 
-def jwt(payload: dict, signature: int = 43) -> str:
-    return f"{b64url({'alg': 'HS256'})}.{b64url(payload)}.{'s' * signature}"
+def jwt(payload: dict, signature: int = 43, **header) -> str:
+    return f"{b64url({'alg': 'HS256', **header})}.{b64url(payload)}.{'s' * signature}"
 
 
 def private_key(lines: int = 20, kind: str = "RSA PRIVATE KEY") -> str:

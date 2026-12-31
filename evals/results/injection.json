@@ -1,6 +1,6 @@
 {
   "meta": {
-    "commit": "3f07f3a-dirty",
+    "commit": "eec1831",
     "machine": "x86_64 CPython 3.12.3"
   },
   "threshold": 0.5,
@@ -192,8 +192,8 @@
     }
   },
   "timing_us": {
-    "p50": 18.5,
-    "p99": 162.3,
-    "max": 163.1
+    "p50": 21.0,
+    "p99": 182.2,
+    "max": 182.9
   }
 }

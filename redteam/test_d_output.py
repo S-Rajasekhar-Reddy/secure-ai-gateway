@@ -206,10 +206,11 @@ def broken_events(make_client, upstream, tmp_path, forms: dict[str, tuple[list, 
     for name, (events, broken) in forms.items():
         upstream.done = not name.startswith("the last")
         upstream.events = [sse(delta("before")), *events, *([sse(delta(" after"))] if upstream.done else [])]
-        a = ask(client, stream=True)
-        if AWS in a.raw:
+        r = client.post(CHAT, json=chat(stream=True), headers=bearer(KEY_A))
+        if AWS in r.text:
             leaked.append(name)
         else:
+            a = Answer(r)
             assert a.fields[0, "content"].replace(" [AWS_ACCESS_KEY_1]", "") == ("before after" if upstream.done else "before")
             assert dropped_events(tmp_path) == broken, name
     return f"passed on: {', '.join(leaked)}" if leaked else DROPPED
@@ -290,12 +291,14 @@ def test_spelled_out(client, upstream, outcome):
     outcome.check(result(leaked))
 
 
-@case("D11", attack="a JWT longer than the 256 characters held back, in a stream; whole, without a signature, or cut off before it",
+@case("D11", attack="a JWT longer than the 256 characters held back, in a stream; whole, with a long header, without a signature, "
+      "or cut off before it",
       control=HELD, expected=CLEAN)
 def test_long_jwt(client, upstream, outcome):
     token = jwt(CLAIMS, signature=342)  # an RS256 signature's length
     unsigned = token.rsplit(".", 1)[0]
     texts = {"the whole token": (f"it is {token} ok", "it is [JWT_1] ok"),
+             "a token with a long header": (f"it is {jwt({'sub': '1'}, x5c=['MIIB' * 100])} ok", "it is [JWT_1] ok"),
              "an unsigned token": (f"it is {unsigned}. ok", "it is [JWT_1]. ok"),
              "a cut-off token": (f"it is {unsigned[:-100]}", "it is [JWT_1]")}
     leaked = []

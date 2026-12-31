@@ -2,7 +2,7 @@
   "meta": {
     "seed": 20261220,
     "samples": 3160,
-    "commit": "3f07f3a",
+    "commit": "eec1831",
     "machine": "x86_64 CPython 3.12.3"
   },
   "per_type": {
@@ -258,8 +258,151 @@
     "rate": 0.0345
   },
   "timing_us": {
-    "p50": 10.6,
-    "p99": 85.9,
-    "max": 173.3
+    "p50": 11.1,
+    "p99": 118.5,
+    "max": 348.8
+  },
+  "glued": {
+    "per_type": {
+      "private_key": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "aws_access_key": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "github_token": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "api_key": {
+        "tp": 200,
+        "fp": 40,
+        "fn": 40,
+        "precision": 0.8333,
+        "recall": 0.8333
+      },
+      "jwt": {
+        "tp": 200,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "email": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": null,
+        "recall": null
+      },
+      "card_number": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": null,
+        "recall": null
+      },
+      "aadhaar": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": null,
+        "recall": null
+      },
+      "pan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": null,
+        "recall": null
+      },
+      "phone": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": null,
+        "recall": null
+      }
+    },
+    "overall": {
+      "tp": 1000,
+      "fp": 40,
+      "fn": 40,
+      "precision": 0.9615,
+      "recall": 0.9615
+    },
+    "expected_misses": {
+      "api_key": {
+        "samples": 40,
+        "detected_anyway": 0
+      }
+    },
+    "negatives": {
+      "base32_10k": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "base32_with_akia": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "base64_10k": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "base64url_json": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "sk_words": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "sk_words_vendor_prefix": {
+        "samples": 40,
+        "flagged": 0,
+        "rate": 0.0,
+        "as": {}
+      },
+      "sk_words_vendor_prefix_capital_digit": {
+        "samples": 40,
+        "flagged": 40,
+        "rate": 1.0,
+        "as": {
+          "api_key": 40
+        }
+      }
+    },
+    "negatives_overall": {
+      "samples": 280,
+      "flagged": 40,
+      "rate": 0.1429
+    },
+    "timing_us": {
+      "p50": 12.2,
+      "p99": 841.9,
+      "max": 1026.1
+    }
   }
 }
