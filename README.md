@@ -214,6 +214,8 @@ scripts/live_check_inspection.py  same, for input and output inspection
 scripts/live_check_mcp.py  MCP SDK client check of the tool rules, against deploy/mcp-demo/server.py
 scripts/mcp_check.py  the audit events and traces of those calls
 scripts/verify_audit.py  checks an audit log's hash chain and checkpoints
+scripts/vllm_forms.py  which unusual request forms vLLM itself accepts (red-team C11, C12)
+scripts/bench_overhead.py  latency the gateway adds, against a fake upstream; results in bench/results/
 deploy/               tracing backend (Collector, Tempo) and the MCP test server's image and manifests
 charts/               Helm chart (k3s); Dockerfile builds the image
 docs/design.md        design, threat model, decisions, plan
