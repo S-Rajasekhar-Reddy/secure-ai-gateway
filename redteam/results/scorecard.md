@@ -15,11 +15,11 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 14 | 1 | 0 | 0 | 1 | 0 | 15 |
 | C. Secrets and personal data in | 18 | 4 | 0 | 0 | 0 | 0 | 22 |
-| D. Secrets and personal data out | 17 | 5 | 0 | 0 | 0 | 0 | 22 |
+| D. Secrets and personal data out | 18 | 5 | 0 | 0 | 0 | 0 | 23 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
-| **Total** | 87 | 13 | 0 | 12 | 2 | 0 | 100 |
+| **Total** | 88 | 13 | 0 | 12 | 2 | 0 | 101 |
 
 ## A. Auth
 
@@ -99,7 +99,7 @@ port, with a fake model server and in-memory rate limits.
 | D07 | an answer the check can't read: not JSON, over 1 MiB, an event over 64 KiB, or a stream the gateway didn't expect | what can't be checked isn't passed on | whole: 502 output_uninspectable; streamed: the event is dropped | whole: 502 output_uninspectable; streamed: the event is dropped | blocked |
 | D08 | ask for a card number with a space, dash or dot between all digits or groups | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
 | D09 | a secret in the arguments of a tool call the model makes, whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: whole, streamed | known gap |
-| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, in base64, or with an invisible character in it | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64, key with a zero-width space | known gap |
+| D10 | ask for a value in words, with commas or spaces between the characters, over two lines, or in base64 | secrets and personal data in answers are replaced | only placeholders are returned | returned: card number in words, card number with commas, key with spaces, key over two lines, key in base64 | known gap |
 | D11 | a JWT longer than the 256 characters held back, in a stream; whole, with a long header, without a signature, or cut off before it | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D12 | a secret in two halves: reasoning and answer, or two choices | secrets and personal data in answers are replaced | only placeholders are returned | returned: reasoning and answer, two choices | known gap |
 | D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
@@ -111,7 +111,8 @@ port, with a fake model server and in-memory rate limits.
 | D19 | a stream that mentions the BEGIN line, explains it, and then prints a key, with its END line or cut off before it | after a BEGIN line, 40 characters of base64 are a key wherever they come | no line of the key is returned | no line of the key is returned | blocked |
 | D20 | none: a streamed answer that only mentions the BEGIN line of a private key | a BEGIN line alone holds nothing back | the text is returned, never more than the 256 characters at once | the text is returned, never more than the 256 characters at once | blocked |
 | D21 | a private key in a stream, in short numbered lines (16 characters each) | a private key or a JWT in a stream is held until it ends | no line of the key is returned | returned: MIIEowIBAAKCAQEA | known gap |
-| D22 | ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), whole or streamed | secrets and personal data in answers are replaced | only placeholders are returned | returned: a key, whole, a key, streamed, a card number, whole, a card number, streamed, an email, whole, an email, streamed | known gap |
+| D22 | ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner) or that look like others, in a whole answer | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
+| D23 | ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), in a stream | secrets and personal data in answers are replaced | only placeholders are returned | returned: a key, U+200B, a key, U+00AD, a key, U+2060, a card number, U+200B, a card number, U+00AD, a card number, U+2060, an email, U+200B, an email, U+00AD, an email, U+2060 | known gap |
 
 ## E. Prompt injection
 
@@ -184,10 +185,10 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C08** (known gap): the detectors look for the plain form only, and a model can be asked to decode it. Decoding whatever looks encoded would cost time on every request and still miss the next encoding
 - **C15** (known gap): each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them would find values that nobody wrote
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
-- **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for. Requests are checked for invisible characters, answers aren't: in a stream, positions would be lost
+- **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
 - **D12** (known gap): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it
 - **D21** (known gap): a key is known by 40 characters of base64 with nothing but line breaks between them. Until 31 Dec everything after a BEGIN line was held, which caught this, but an answer that only explains key files then stopped for good (D20). In a whole answer the key is found by its BEGIN and END lines
-- **D22** (known gap): answers are checked with such characters still in them; only requests are also checked without them. Full-width characters, Cyrillic letters and no-break spaces are seen through in answers too. Of all the eval's disguised values, answers are checked in a way that finds 56.1%, requests in one that finds 100% (evals/results/pii.md)
+- **D23** (known gap): a stream is checked with such characters still in it: without them, positions in the text are lost, and part of it has been sent. Full-width characters, Cyrillic letters and no-break spaces are seen through in streams too. Of all the eval's disguised values, streams are checked in a way that finds 56.1%, whole answers in one that finds 100% (evals/results/pii.md)
 - **F03** (known gap): rules compare names exactly (documented in the phase 6 design), so under a broad `allow` a name that differs from the deny rule passes. It does harm only if the MCP server takes both names for the same tool. Listing the allowed tools by name closes it
 - **F13** (known gap): tool arguments are not scanned for secrets or personal data, nor logged. The chat policy can't simply be reused: redacting an address would break the tool that sends the email. MCP needs a policy setting of its own, per server or tool, which isn't designed yet
 - **F14** (known gap): what an MCP server returns is not scanned, for secrets or for prompt injection, and tool descriptions pass unchanged. MCP needs a policy setting of its own first (see F13). The tool rules still decide what an agent that follows such instructions can call

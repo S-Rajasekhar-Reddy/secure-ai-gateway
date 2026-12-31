@@ -2,7 +2,7 @@
   "meta": {
     "seed": 20261220,
     "samples": 3160,
-    "commit": "6d48923",
+    "commit": "7bbbf4b",
     "machine": "x86_64 CPython 3.12.3"
   },
   "per_type": {
@@ -258,9 +258,9 @@
     "rate": 0.0345
   },
   "timing_us": {
-    "p50": 10.9,
-    "p99": 94.1,
-    "max": 115.5
+    "p50": 10.7,
+    "p99": 93.2,
+    "max": 126.5
   },
   "glued": {
     "per_type": {
@@ -400,9 +400,9 @@
       "rate": 0.1429
     },
     "timing_us": {
-      "p50": 14.2,
-      "p99": 1053.5,
-      "max": 1112.8
+      "p50": 13.7,
+      "p99": 1027.5,
+      "max": 1107.5
     }
   },
   "disguised": {
@@ -550,9 +550,9 @@
       "rate": 0.0056
     },
     "timing_us": {
-      "p50": 38.5,
-      "p99": 296.7,
-      "max": 380.7
+      "p50": 36.9,
+      "p99": 293.7,
+      "max": 653.1
     },
     "per_disguise": {
       "zero-width space": {
@@ -585,6 +585,14 @@
         "fn": 0,
         "recall": 1.0
       }
+    },
+    "whole_answers": {
+      "values": 2000,
+      "removed": 2000,
+      "recall": 1.0,
+      "harmless": 360,
+      "changed": 2,
+      "replaced_whole": 0
     },
     "plain_scan": {
       "tp": 1122,

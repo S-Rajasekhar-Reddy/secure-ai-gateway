@@ -1,6 +1,6 @@
 # Secret/PII detector evaluation
 
-Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit 6d48923. Machine: x86_64 CPython 3.12.3.
+Dataset: seeded synthetic (`evals/pii_data.py`, seed 20261220), 3160 samples. Commit 7bbbf4b. Machine: x86_64 CPython 3.12.3.
 
 Synthetic data written alongside the detectors: it measures the cases we thought of, including forms we know we miss. Real traffic will differ.
 
@@ -58,7 +58,7 @@ Synthetic data written alongside the detectors: it measures the cases we thought
 | uuid | 40 | 0 | - |
 | version | 40 | 0 | - |
 
-## Detector time per sample: p50 10.9 µs, p99 94.1 µs, max 115.5 µs
+## Detector time per sample: p50 10.7 µs, p99 93.2 µs, max 126.5 µs
 
 ## Secrets glued to other characters (a separate set, not counted above)
 
@@ -114,7 +114,9 @@ Zero-width spaces, soft hyphens, full-width characters, Cyrillic look-alikes and
 | Cyrillic letters | 267 | 0 | 100.0% |
 | no-break spaces | 107 | 0 | 100.0% |
 
-Scanned as the gateway scans an answer, whole or streamed, with characters that aren't shown left in: recall 56.1%.
+As whole answers, through the gateway's output inspection (redact): 2000 of 2000 values removed (100.0%); 2 of 360 harmless texts changed, 0 of them replaced as a whole.
+
+Scanned as the gateway scans a stream, with characters that aren't shown left in: recall 56.1%.
 
 Look-alikes: 2 of 360 flagged (0.6%)
 
