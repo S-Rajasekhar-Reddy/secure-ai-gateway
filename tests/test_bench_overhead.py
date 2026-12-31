@@ -70,6 +70,15 @@ def results(tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize("added,errors,code,says", [
+    (10.2, {}, 0, "added 10.2 ms (limit 30); errors 0; gateway CPU 74%: ok"), (30.0, {}, 0, "ok"),
+    (30.1, {}, 1, "FAILED, more than 30 ms added"), (1.0, {"status 502": 2}, 1, "errors 2; gateway CPU 74%: FAILED, requests failed")])
+def test_the_smoke_fails_above_its_limit(capsys, added, errors, code, says):
+    direct, through = ({"total_ms": {"p50": p50}, "errors": e, "cpu_share": {"gateway": 0.74}} for p50, e in ((50.0, {}), (50.0 + added, errors)))
+    assert bench.judge(direct, through) == code
+    assert says in capsys.readouterr().out
+
+
 def test_added_time_is_paired_by_repeat(results):
     bench.summary("main", results)
     text = (results / "summary.md").read_text()

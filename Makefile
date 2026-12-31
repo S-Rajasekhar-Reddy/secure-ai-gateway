@@ -125,7 +125,7 @@ bench-overhead:  ## Gateway-only latency, about an hour; go on after an interrup
 	$(PY) scripts/bench_overhead.py run
 	$(PY) scripts/bench_overhead.py summary
 
-bench-smoke:  ## The same in under 20 seconds: prints p50 direct and through the gateway, judges nothing
+bench-smoke:  ## The same in under 20 seconds: p50 direct and through the gateway; fails above 30 ms added
 	@$(PY) scripts/bench_overhead.py smoke
 
 # Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring). The Collector

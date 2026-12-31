@@ -732,7 +732,7 @@ the README counts are taken straight from the scorecard.
 - `.github/workflows/ci.yml` runs on push to `main` and on PRs, with `ubuntu-24.04` and Python 3.12.
 - Steps: hashed install (`make install`), `make lock-check`, `make test` with the `redis-server` binary installed from apt
   (the 7 skipped tests start their own server, so a service container wouldn't help), then `make redteam`, a latency
-  smoke that only reports, and `make chart-lint`.
+  smoke that fails above 30 ms added, and `make chart-lint`.
 - Hardening:
   - every action is pinned by commit SHA;
   - `permissions: contents: read`;
@@ -765,7 +765,8 @@ the README counts are taken straight from the scorecard.
 - **A larger pool of upstream connections doesn't help** (diagnostic, not for publishing: `summary-diagnostic.md`). httpx keeps 20 idle connections
   by default. With 100, everything on and 64 clients, the gateway answered 151 requests/s instead of 339, with a p99 of 1.9 s. The single load
   process with 64 kept-alive connections broke down in the same way. Why httpx does this hasn't been looked into. The default stays.
-- CI runs a short version (5 s, concurrency 8, everything on) that only reports. A threshold, 3x what CI measures, comes in session 6.
+- CI runs a short version (5 s, concurrency 8, everything on). It fails if the added p50 is above 30 ms, 3x what CI measured in run 6 (31 Dec:
+  direct 51.7 ms, gateway 62.0 ms, added 10.2 ms), and if requests fail or it can't run.
   Published numbers come from the laptop runs, not from CI runners, because shared runners are noisy.
 
 **(b) End to end against P1's vLLM** on k3s (Qwen3-8B-FP8, RTX 5080 Laptop):
@@ -807,7 +808,7 @@ the README counts are taken straight from the scorecard.
 
 ### 6. Decisions (Sai, 30 Dec)
 - Scorecard: committed whenever it changes, so regressions show in diffs.
-- CI latency smoke: included. It only reports until session 6 (31 Dec), then a loose threshold of 3x what CI itself measures; published
+- CI latency smoke: included. It only reported until session 6 (31 Dec); since then a loose threshold of 3x what CI itself measured; published
   numbers come from laptop runs.
 - MCP tool argument/result scanning: stretch in session 4 (was 3); if it slips it stays a listed known gap.
 

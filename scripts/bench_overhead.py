@@ -5,7 +5,7 @@ the gateway (docs/design.md, phase 7, section 3a).
     python scripts/bench_overhead.py run                   # all of them; needs Redis on REDIS_URL (default localhost, db 15)
     python scripts/bench_overhead.py run --set diagnostic  # the upstream connection pool, not part of the published numbers
     python scripts/bench_overhead.py summary               # tables from the raw files
-    python scripts/bench_overhead.py smoke                 # under 20 seconds, for CI: prints, judges nothing
+    python scripts/bench_overhead.py smoke                 # under 20 seconds, for CI: fails if the gateway adds more than SMOKE_LIMIT_MS
 
 Closed loop: every client sends its next request when the last one is answered. Clients run in up to 4 processes, because one
 process with 64 connections is itself the bottleneck. Every run starts a fresh gateway (uvicorn, 1 worker, limits in
@@ -43,6 +43,7 @@ PROMPT = ("Please read these notes and write a short summary for the operations 
          "door locks", "cooling", "cable plan", "firmware", "consoles", "log shipping", "inventory", "labels", "alarms", "routing table",
          "load balancer", "name servers", "proxies", "certificates", "batteries", "storage", "contacts"), 1)))[:2000]
 WARMUP_S, OVERHEAD_S = 5, 3
+SMOKE_LIMIT_MS = 30  # added p50: 3 times what CI measured on 31 Dec (10.2 ms). For a change that breaks something, not for a slow runner
 _TEXT = re.compile(rb'"content":\s*"(?!")')
 
 OFF, FULL = {"inspection": {"enabled": False}}, {}
@@ -457,10 +458,17 @@ def summary(which: str, out: Path) -> int:
 def smoke() -> int:
     with fakes() as pid:
         direct, through = (measure("whole", 8, s, 2, 5, pid) for s in ("direct", "all"))
+    return judge(direct, through)
+
+
+def judge(direct: dict, through: dict) -> int:
     a, b = direct["total_ms"]["p50"], through["total_ms"]["p50"]
-    print(f"Latency smoke, 8 clients, 5 s, everything on (report only): p50 direct {a:.1f} ms, gateway {b:.1f} ms, added {b - a:.1f} ms; "
-          f"errors {sum(direct['errors'].values()) + sum(through['errors'].values())}; gateway CPU {through['cpu_share']['gateway']:.0%}")
-    return 0
+    errors = sum(direct["errors"].values()) + sum(through["errors"].values())
+    problems = [f"more than {SMOKE_LIMIT_MS} ms added"] * (b - a > SMOKE_LIMIT_MS) + ["requests failed"] * (errors > 0)
+    print(f"Latency smoke, 8 clients, 5 s, everything on: p50 direct {a:.1f} ms, gateway {b:.1f} ms, added {b - a:.1f} ms "
+          f"(limit {SMOKE_LIMIT_MS}); errors {errors}; gateway CPU {through['cpu_share']['gateway']:.0%}: "
+          + (f"FAILED, {' and '.join(problems)}" if problems else "ok"))
+    return 1 if problems else 0
 
 
 def main() -> int:
