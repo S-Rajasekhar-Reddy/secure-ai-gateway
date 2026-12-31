@@ -1,4 +1,5 @@
 .PHONY: install lock lock-check test redteam eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
+        bench-overhead bench-smoke \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
 
@@ -118,6 +119,14 @@ lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 
 vllm-forms-k3s:  ## Which request forms of C11 and C12 vLLM itself accepts; writes redteam/results/vllm-forms.md
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) $(PY) scripts/vllm_forms.py
+
+# Both need Redis: REDIS_URL, or localhost (database 15).
+bench-overhead:  ## Gateway-only latency, about an hour; go on after an interruption by running it again
+	$(PY) scripts/bench_overhead.py run
+	$(PY) scripts/bench_overhead.py summary
+
+bench-smoke:  ## The same in under 20 seconds: prints p50 direct and through the gateway, judges nothing
+	@$(PY) scripts/bench_overhead.py smoke
 
 # Tracing backend: OpenTelemetry Collector -> Tempo, shown in P1's Grafana (namespace monitoring). The Collector
 # also writes the gateway's audit checkpoints to its own volume.

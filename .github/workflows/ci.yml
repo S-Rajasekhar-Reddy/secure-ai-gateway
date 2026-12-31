@@ -53,6 +53,12 @@ jobs:
           make redteam
           git diff --exit-code redteam/results/scorecard.md
 
+      # Report only: runners are noisy, and there is no threshold until CI has measured a few times.
+      - name: Latency smoke (never fails the job)
+        run: |
+          make bench-smoke | tee "$RUNNER_TEMP/smoke.txt" || echo "::warning::the latency smoke did not run"
+          cat "$RUNNER_TEMP/smoke.txt" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
         with:
           version: v3.22.1
