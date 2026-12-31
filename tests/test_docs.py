@@ -77,3 +77,15 @@ def test_known_gaps_are_the_scorecard_s(doc, start, end):
     part = text[text.index(start):text.index(end, text.index(start))]
     assert set(re.findall(r"\b[A-G]\d\d\b", part)) == gaps and len(gaps) == int(known)
     assert f"{blocked} blocked, {known} known gaps" in text and f"{cases} " in text
+
+
+def test_one_version_everywhere():
+    import tomllib
+
+    import yaml
+
+    from gateway import __version__
+    chart = yaml.safe_load((ROOT / "charts/secure-ai-gateway/Chart.yaml").read_text())
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert chart["version"] == chart["appVersion"] == project["version"] == __version__
+    assert f"## {__version__} (" in (ROOT / "CHANGELOG.md").read_text()
