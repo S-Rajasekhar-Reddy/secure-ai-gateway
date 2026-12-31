@@ -1,4 +1,4 @@
-.PHONY: install lock lock-check test redteam redteam-holdback eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
+.PHONY: install quickstart lock lock-check test redteam redteam-holdback eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
         bench-overhead bench-smoke bench-e2e-check-k3s bench-e2e-k3s bench-holdback-k3s \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
@@ -25,6 +25,9 @@ MCP_IMAGE ?= mcp-demo:$(MCP_TAG)
 install:  ## Install the locked versions (run inside a virtualenv)
 	$(PY) -m pip install --require-hashes -r requirements-dev.lock
 	$(PY) -m pip install --no-deps --no-build-isolation -e .
+
+quickstart:  ## The gateway on this machine in front of a fake model; prints a demo key and three requests to try
+	@$(PY) scripts/quickstart.py
 
 # Python version the locks are resolved for: the image's (Dockerfile). UPGRADE=1 moves to the newest
 # versions; without it, versions already in the locks are kept.
