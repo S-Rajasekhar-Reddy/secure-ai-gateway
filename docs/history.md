@@ -1,7 +1,7 @@
 # History: results phase by phase
 
-What was measured in each phase, newest first, with all tables. The [README](../README.md) has the short version
-and the [design](design.md) the reasons.
+What was measured in each phase, newest first, with all tables. The [README](../README.md) has the short version,
+the [changelog](../CHANGELOG.md) the changes, and the [design](design.md) the reasons.
 
 | Phase | What | Done |
 |---|---|---|

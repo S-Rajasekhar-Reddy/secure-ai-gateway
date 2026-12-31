@@ -69,6 +69,7 @@ def scorecard() -> tuple[set[str], list[str]]:
 @pytest.mark.parametrize("doc, start, end", [
     ("README.md", "**13 known gaps.**", "It doesn't judge"),
     ("docs/history.md", "**Known gaps: what still gets through**", "**Prompt injection (area E)"),
+    ("docs/release-notes-v1.0.0.md", "## Known gaps", "## Known flaws in the images"),
 ])
 def test_known_gaps_are_the_scorecard_s(doc, start, end):
     gaps, (blocked, known, cases) = scorecard()

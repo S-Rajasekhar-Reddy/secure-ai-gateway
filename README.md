@@ -194,7 +194,7 @@ The measurements: [docs/history.md](docs/history.md#phase-6-results-30-dec-2026)
 | [charts/](charts/secure-ai-gateway), [deploy/](deploy) | Helm chart; tracing backend and MCP test server for k3s |
 | [tests/](tests), [redteam/](redteam), [evals/](evals) | Unit tests, attacks, detection rates |
 | [scripts/](scripts), [bench/](bench/results) | Quickstart, live checks, audit verifier, benchmarks and their raw results |
-| [docs/](docs) | [Features](docs/features.md), [deployment](docs/deploy.md), [design](docs/design.md), [history](docs/history.md), [CVE scan](docs/cve-scan.md) |
+| [docs/](docs) | [Features](docs/features.md), [deployment](docs/deploy.md), [design](docs/design.md), [history](docs/history.md), [demo](docs/demo.md), [CVE scan](docs/cve-scan.md); [changelog](CHANGELOG.md) |
 
 ## License
 
