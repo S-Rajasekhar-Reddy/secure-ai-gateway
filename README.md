@@ -30,8 +30,9 @@ Design and threat model: [docs/design.md](docs/design.md).
   keys, GitHub tokens, `sk-` API keys, private keys, JWTs, emails, phone numbers, card numbers (Luhn),
   Aadhaar (Verhoeff checksum) and PAN. Per tenant and category: `redact` (numbered placeholders such as
   `[EMAIL_1]`), `block` (`400 content_blocked`, naming the type, never the value), `flag` (log only)
-  or `off`. Defaults: secrets blocked, PII redacted. Only text is scanned (not images or tool-call
-  arguments); content parts other than `text` and `image_url` are refused (`400 unsupported_content_part`). Detector patterns are tested to stay linear on adversarial input. `make eval` measures
+  or `off`. Defaults: secrets blocked, PII redacted. Every string of the request is scanned, not only
+  messages: names, tool definitions, JSON schemas, tool-call arguments. Where a placeholder would break the field (`stop`, a
+  schema's `enum`), `redact` refuses the request. Images are not read; content parts other than `text` and `image_url` are refused (`400 unsupported_content_part`). Detector patterns are tested to stay linear on adversarial input. `make eval` measures
   them on a seeded synthetic set of 3,160 samples: 98.0% precision, 96.2% recall, with known gaps
   listed ([evals/results/pii.md](evals/results/pii.md)). Synthetic data, so a baseline, not a guarantee.
 - **Output inspection:** model output is scanned with the same detectors, including Qwen3's thinking text

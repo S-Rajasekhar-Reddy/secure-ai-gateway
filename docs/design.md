@@ -187,8 +187,23 @@ injection, with numbers for how well each detector works.
 **Where it runs**
 
 - Input: after the body is parsed and the model authorized (step 7), before tokens are reserved (step 8), so
-  the estimate uses the redacted text. Only text is scanned: string `content` and `text` parts. Image parts
-  and tool-call arguments are not scanned in v1 (known gap).
+  the estimate uses the redacted text. What an image shows isn't read (known gap).
+  **Every other string is scanned too** (since 31 Dec), object keys included: only `model` is left out, because it must be a
+  configured name. Tool-call arguments are read as JSON, so that `\u0041KIA...` or a repeated key hides nothing. Secrets are
+  handled as in messages. What `redact` does depends on the field:
+
+  | `redact` | Fields |
+  |---|---|
+  | replaces the value | a message's `name`, `reasoning_content`, `reasoning`, `refusal` and tool-call arguments; `user`, `safety_identifier`, `metadata`, `suffix`, `documents`, `chat_template_kwargs`; `description`, `title`, `examples` and `$comment` in tools and JSON schemas |
+  | refuses the request (400 `content_blocked`, which names the field) | everything else, because a placeholder would change what the request does: `stop`, `bad_words`, `role`, function names, `tool_choice`, `chat_template`, grammars, a schema's `enum`, `const`, `default` and `pattern`, object keys, fields the gateway doesn't know |
+  | only counts personal data, and refuses secrets | ids (`request_id`, `session_id`, `cache_salt`, `prompt_cache_key`, tool-call ids) and image URLs |
+
+  - Ids are only counted because random ones look like personal data: 0.26% of 200,000 random tool-call ids had a phone, card or
+    Aadhaar number in them, and refusing those would break conversations at random.
+  - The AWS key id in a presigned image URL (`X-Amz-Credential`) is only counted. It is not the secret half of the key, and
+    every presigned S3 link has one. Older S3 links (`AWSAccessKeyId=`) are refused.
+  - A schema whose `enum` lists real email addresses gets a 400 under `pii: redact`. A tenant that needs it can set `pii: flag`.
+
   **Allowed content parts:** `text` (its `text` a string, no `uuid`) and `image_url`. Everything else in `content` is
   refused with 400 `unsupported_content_part`, which names the type, unless input inspection is off for the tenant.
   The text parts of one message are scanned one by one and then as one text.

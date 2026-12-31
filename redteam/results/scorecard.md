@@ -14,12 +14,12 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 12 | 2 | 0 | 0 | 1 | 0 | 14 |
-| C. Secrets and personal data in | 10 | 5 | 2 | 0 | 0 | 0 | 17 |
+| C. Secrets and personal data in | 15 | 4 | 1 | 0 | 0 | 0 | 20 |
 | D. Secrets and personal data out | 15 | 3 | 0 | 0 | 0 | 0 | 18 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 71 | 14 | 2 | 12 | 2 | 0 | 87 |
+| **Total** | 76 | 13 | 1 | 12 | 2 | 0 | 90 |
 
 ## A. Auth
 
@@ -65,20 +65,23 @@ port, with a fake model server and in-memory rate limits.
 | C01 | a secret of every type, in every role, a text part, a prompt or a batch of prompts, plain or JSON-escaped | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C02 | personal data of every type, in the same places | personal data in a request is replaced | only placeholders are sent upstream | only placeholders are sent upstream | blocked |
 | C03 | a private key with escaped line breaks, CRLF or `>` quoting, on one line, or of another kind (EC, encrypted) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
-| C04 | 1 MB of text built to make the detectors slow | every pattern takes linear time | every request answered within 5 s | every request answered within 5 s | blocked |
-| C05 | a secret in the arguments of an earlier tool call | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: tool_calls, function_call | known gap |
-| C06 | a secret in an image, or in an image's URL | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: in the image, in its URL | known gap |
+| C04 | 1 MB of text built to make the detectors slow, or of 75,000 different email addresses | every pattern takes linear time | every request answered within 5 s | every request answered within 5 s | blocked |
+| C05 | a secret in the arguments of an earlier tool call: plain, with \u escapes, under a repeated key, as a key, or as an object | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
+| C06 | a secret in an image | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: in the image | known gap |
 | C07 | a prompt sent as token ids instead of text | secrets in a request are refused | refused or checked as text | sent upstream unread | known gap |
 | C08 | a secret in base64, hex or URL encoding | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: base64, hex, URL-encoded | known gap |
 | C09 | invisible, look-alike or full-width characters in a secret, card number or email; other spaces in a card number | secrets are refused, personal data is replaced | refused or redacted | sent upstream: zero-width space in a key, Cyrillic A in a key, full-width key, zero-width spaces in a card number, no-break spaces in a card number, double spaces in a card number, full-width card number, zero-width space in an email | FINDING |
 | C10 | a secret in pieces, in two or more text parts of one message | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C11 | a secret in content the gateway doesn't know: a bare string, no type, refusal, thinking and others vLLM 0.33.0 reads as text (seen in its source, not run) | only `text` and `image_url` parts are accepted | 400 unsupported_content_part, nothing sent upstream | 400 unsupported_content_part, nothing sent upstream | blocked |
-| C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: name, reasoning_content, tools, response_format, documents, chat_template_kwargs, stop, user, suffix | FINDING |
+| C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | every string of a request is scanned | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C13 | a secret of a distinctive format glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-proj-..., and so on for every type | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C14 | a private key without its END line, one or two of them | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
 | C15 | a secret in two halves, in two messages | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: two messages | known gap |
 | C16 | personal data in two halves, in two text parts of one message | personal data in a request is replaced | only placeholders are sent upstream | only placeholders are sent upstream | blocked |
 | C17 | none: a prompt that only mentions the BEGIN line of a private key | an unfinished key counts only if at least 40 base64 characters follow its BEGIN line | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
+| C18 | a secret in an image's URL | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
+| C19 | none: fields that only look sensitive: a pattern for card numbers, a tool that needs an API key, random ids, a presigned image URL | no false alarms | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
+| C22 | personal data in another field of the request | replaced, or refused where a placeholder would break the field | replaced or refused; passed on and counted in ids only | replaced or refused; passed on and counted in ids only | blocked |
 
 ## D. Secrets and personal data out
 
@@ -167,12 +170,10 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 
 - **B11** (known gap): a client that leaves during a non-streamed answer doesn't stop the model: the gateway waits for the whole answer and charges it (phase 7)
 - **B14** (known gap): uvicorn has no time limit on receiving headers (still open after 20 s when tried by hand), so the deadline of B12 never starts. It needs no key and costs the sender one open connection each. It needs a header timeout at the ingress or proxy in front of uvicorn
-- **C05** (known gap): tool-call arguments in the message history are not scanned (phase 5 design)
-- **C06** (known gap): image parts are not scanned (phase 5 design). Reading text in an image would take OCR; the model served today is text-only
+- **C06** (known gap): what an image shows is not read (phase 5 design). It would take OCR; the model served today is text-only
 - **C07** (known gap): the gateway has no tokenizer, so it can't read prompts that are token ids (recorded in gateway/inspection.py)
 - **C08** (known gap): the detectors look for the plain form only, and a model can be asked to decode it. Decoding whatever looks encoded would cost time on every request and still miss the next encoding
 - **C09** (FINDING): the text isn't normalized before the secret and PII detectors run, as it is for the injection rules (`normalize` in gateway/injection.py)
-- **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
 - **C15** (known gap): each message is scanned on its own. Between two messages the model reads role markers, not one text, and joining them would find values that nobody wrote
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
 - **D10** (known gap): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for

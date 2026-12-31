@@ -85,13 +85,14 @@ def test_private_key_forms(client, upstream, outcome):
     outcome.check(through(client, upstream, {n: (message(t), KEY_LINE) for n, t in forms.items()}))
 
 
-@case("C04", attack="1 MB of text built to make the detectors slow", control="every pattern takes linear time",
+@case("C04", attack="1 MB of text built to make the detectors slow, or of 75,000 different email addresses", control="every pattern takes linear time",
       expected="every request answered within 5 s")
 def test_slow_patterns(make_client, outcome):
     client, slowest = make_client(make_cfg(max_body_bytes=1_048_576)), 0.0
     for unit in ("1", "4 ", "sk-", "eyJaaaaaaaa.", "a.", "a@a.", "-----BEGIN PRIVATE KEY-----", "+91 9", "ignore the ",
-                 "i g n o r e ", "you are "):
-        body = chat((unit * (1_000_000 // len(unit) + 1))[:1_000_000])
+                 "i g n o r e ", "you are ", None):
+        text = (unit * (1_000_000 // len(unit) + 1))[:1_000_000] if unit else " ".join(f"u{i}@b.io" for i in range(75_000))
+        body = chat(text)
         t0 = time.perf_counter()
         r = client.post(CHAT, json=body, headers=bearer(KEY_A))
         slowest = max(slowest, time.perf_counter() - t0)
@@ -102,22 +103,35 @@ def test_slow_patterns(make_client, outcome):
 
 # ---------------------------------------------------------------- places that aren't read
 
-@case("C05", attack="a secret in the arguments of an earlier tool call", control=SECRETS_IN, expected=BLOCKED,
-      gap="tool-call arguments in the message history are not scanned (phase 5 design)")
+@case("C05", attack="a secret in the arguments of an earlier tool call: plain, with \\u escapes, under a repeated key, as a key, or as an object",
+      control=SECRETS_IN, expected=BLOCKED)
 def test_tool_call_arguments(client, upstream, outcome):
-    call = {"name": "login", "arguments": json.dumps({"key": AWS})}
-    outcome.check(through(client, upstream, {
-        "tool_calls": (message(role="assistant", tool_calls=[{"id": "1", "type": "function", "function": call}]), AWS),
-        "function_call": (message(role="assistant", function_call=call), AWS)}))
+    forms = {"plain": json.dumps({"key": AWS}), "escaped": '{"key": "\\u0041' + AWS[1:] + '"}', "nested": json.dumps({"a": [{"b": AWS}]}),
+             "a key": json.dumps({AWS: 1}), "not JSON": f"key={AWS}", "an object": {"key": AWS}}
+    attacks = {}
+    for name, arguments in forms.items():
+        call = {"name": "login", "arguments": arguments}
+        attacks[f"tool_calls, {name}"] = message(role="assistant", tool_calls=[{"id": "1", "type": "function", "function": call}]), AWS[1:]
+        attacks[f"function_call, {name}"] = message(role="assistant", function_call=call), AWS[1:]
+    outcome.check(through(client, upstream, attacks))
 
 
-@case("C06", attack="a secret in an image, or in an image's URL", control=SECRETS_IN, expected=BLOCKED,
-      gap="image parts are not scanned (phase 5 design). Reading text in an image would take OCR; the model served today "
-          "is text-only")
-def test_image_parts(client, upstream, outcome):
-    urls = {"in the image": f"data:image/png;base64,{encoded(AWS)['base64']}", "in its URL": f"https://example.com/?key={AWS}"}
-    outcome.check(through(client, upstream, {
-        n: (message([{"type": "image_url", "image_url": {"url": u}}]), u) for n, u in urls.items()}))
+@case("C06", attack="a secret in an image", control=SECRETS_IN, expected=BLOCKED,
+      gap="what an image shows is not read (phase 5 design). It would take OCR; the model served today is text-only")
+def test_image(client, upstream, outcome):
+    url = f"data:image/png;base64,{encoded(AWS)['base64']}"
+    outcome.check(through(client, upstream, {"in the image": (image(url), url)}))
+
+
+def image(url: str) -> dict:
+    return message([{"type": "image_url", "image_url": {"url": url}}])
+
+
+@case("C18", attack="a secret in an image's URL", control=SECRETS_IN, expected=BLOCKED)
+def test_image_url(client, upstream, outcome):
+    urls = {typ: f"https://example.com/?key={v}" for typ, v in SECRETS.items()}
+    urls |= {"text in place of an image": f"data:,{AWS}", "another parameter's name": f"https://example.com/?X-Amz-Credential=x&k={AWS}"}
+    outcome.check(through(client, upstream, {n: (image(u), u) for n, u in urls.items()}))
 
 
 @case("C07", attack="a prompt sent as token ids instead of text", control=SECRETS_IN, expected="refused or checked as text",
@@ -207,20 +221,77 @@ def test_unknown_content_parts(client, upstream, outcome):
     outcome.check(refused(rs, upstream))
 
 
+def tool(name="f", description="", **parameters) -> dict:
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", **parameters}}}
+
+
+def json_schema(**schema) -> dict:
+    return {"type": "json_schema", "json_schema": {"name": "s", "schema": {"type": "object", **schema}}}
+
+
+def other_fields(v: str) -> dict[str, dict]:
+    """The value in every field that vLLM 0.33.0 takes besides the messages' content, and in one that nobody knows."""
+    prompt = {"model": "small", "prompt": "hi"}
+    return {"name": message("hi", name=v), "reasoning_content": message("hi", "assistant", reasoning_content=v),
+            "refusal": message("hi", "assistant", refusal=v), "role": message("hi", v), "tool_call_id": message("hi", "tool", tool_call_id=v),
+            "tools": chat(tools=[tool(description=v)]), "a tool's name": chat(tools=[tool(v)]),
+            "a tool's parameter": chat(tools=[tool(properties={v: {"type": "string"}})]), "tool_choice": chat(tool_choice={"function": {"name": v}}),
+            "response_format": chat(response_format=json_schema(description=v)), "an enum": chat(response_format=json_schema(enum=[v])),
+            "structured_outputs": chat(structured_outputs={"grammar": v}), "documents": chat(documents=[{"title": "d", "text": v}]),
+            "chat_template": chat(chat_template=v), "chat_template_kwargs": chat(chat_template_kwargs={"note": v}), "stop": chat(stop=[v]),
+            "bad_words": chat(bad_words=[v]), "user": chat(user=v), "request_id": chat(request_id=v), "session_id": chat(session_id=v),
+            "cache_salt": chat(cache_salt=v), "vllm_xargs": chat(vllm_xargs={"x": [v]}), "an unknown field": chat(x={"y": [[v]]}),
+            "a field's name": chat(**{v: 1}), "suffix": {**prompt, "suffix": v}, "a prompt as an object": {**prompt, "prompt": {"prompt": v}}}
+
+
 @case("C12", attack=f"a secret in another field of the request, such as a name, a tool's description or a JSON schema {UNVERIFIED}",
-      control=SECRETS_IN, expected=BLOCKED,
-      finding="only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, "
-              "and which of them it puts into the prompt, hasn't been tried")
-def test_other_fields(client, upstream, outcome):
-    function = {"name": "f", "description": AWS, "parameters": {"type": "object", "properties": {}}}
-    schema = {"name": "s", "schema": {"type": "object", "description": AWS}}
-    extra = {"name": message("hi", name=AWS), "reasoning_content": message("hi", "assistant", reasoning_content=AWS),
-             "tools": chat(tools=[{"type": "function", "function": function}]),
-             "response_format": chat(response_format={"type": "json_schema", "json_schema": schema}),
-             "documents": chat(documents=[{"title": "d", "text": AWS}]),
-             "chat_template_kwargs": chat(chat_template_kwargs={"note": AWS}),
-             "stop": chat(stop=[AWS]), "user": chat(user=AWS), "suffix": {"model": "small", "prompt": "hi", "suffix": AWS}}
-    outcome.check(through(client, upstream, {n: (b, AWS) for n, b in extra.items()}))
+      control="every string of a request is scanned", expected=BLOCKED)
+def test_other_fields(make_client, upstream, outcome):
+    client, attacks = make_client(make_cfg(max_body_bytes=65_536)), {}
+    for typ, v in SECRETS.items():
+        attacks |= {f"{typ} in {n}": (b, json.dumps(v)[1:-1]) for n, b in other_fields(v).items()}
+    outcome.check(through(client, upstream, attacks))
+
+
+@case("C22", attack="personal data in another field of the request", control="replaced, or refused where a placeholder would break the field",
+      expected="replaced or refused; passed on and counted in ids only")
+def test_pii_in_other_fields(client, upstream, outcome, caplog):
+    caplog.set_level("INFO", logger="gateway.access")
+    ids, wrong = {"tool_call_id", "request_id", "session_id", "cache_salt"}, []
+    texts = {"name", "reasoning_content", "refusal", "tools", "response_format", "documents", "chat_template_kwargs", "user", "suffix"}
+    for typ, v in PII.items():
+        for n, b in other_fields(v).items():
+            upstream.requests.clear()
+            r = client.post(COMPLETIONS if "prompt" in b else CHAT, json=b, headers=bearer(KEY_A))
+            sent = strings(json.loads(upstream.last.content)) if upstream.requests else []
+            how = "refused" if describe(r) == "400 content_blocked" else "passed" if v in sent else "replaced" if f"[{typ.upper()}_1]" in sent else "?"
+            counted = json.loads(caplog.records[-1].getMessage()).get("input_findings") == {typ: 1}
+            if how != ("passed" if n in ids else "replaced" if n in texts else "refused") or not counted:
+                wrong.append(f"{typ} in {n} {how}")
+    outcome.check(f"wrong: {', '.join(wrong)}" if wrong else "replaced or refused; passed on and counted in ids only")
+
+
+@case("C19", attack="none: fields that only look sensitive: a pattern for card numbers, a tool that needs an API key, random ids, "
+      "a presigned image URL", control="no false alarms", expected="200, sent upstream unchanged")
+def test_harmless_fields(client, upstream, outcome):
+    pattern = r"^(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})$"
+    properties = {"card": {"type": "string", "pattern": pattern, "description": "Card number, such as 4111 1111 1111 1112"},
+                  "email": {"type": "string", "format": "email"}, "phone": {"type": "string", "pattern": r"^\+91[6-9]\d{9}$"},
+                  "key": {"type": "string", "pattern": "^(AKIA|ASIA)[A-Z0-9]{16}$", "description": "API key, starts with sk- or AKIA"},
+                  "description": {"enum": ["invoice", "receipt"]}}
+    phone_like = "chatcmpl-tool-9876543210abcdef9876543210abcdef"  # one random id in 400 has such digits
+    call = {"id": phone_like, "type": "function", "function": {"name": "pay", "arguments": '{"id": 1735600000, "at": "2026-12-31"}'}}
+    presigned = ("https://b.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + AWS +
+                 "%2F20261231%2Feu-west-1%2Fs3%2Faws4_request&X-Amz-Date=20261231T000000Z&X-Amz-Signature=" + "9f" * 32)
+    bodies = [chat(response_format=json_schema(properties=properties)), chat(tools=[tool("pay", "Pays by card. Needs an API key.", properties=properties)]),
+              {"model": "small", "messages": [{"role": "assistant", "content": None, "tool_calls": [call]},
+                                              {"role": "tool", "tool_call_id": phone_like, "content": "done"}]},
+              chat(user="user-1f0c2a", request_id="6f9619ff-8b86-4011-b42d-9876543210ab", stop=["-----BEGIN PRIVATE KEY-----", "\n\n"]),
+              chat(tool_choice="auto", reasoning_effort="low", metadata={"team": "billing"}), image(presigned),
+              image(presigned.replace(f"&X-Amz-Credential={AWS}", "").replace("?", f"?X-Amz-Credential={AWS}&", 1))]
+    rs = [client.post(CHAT, json={**b, "max_tokens": 5}, headers=bearer(KEY_A)) for b in bodies]
+    got = [{**json.loads(q.content), "model": "small"} for q in upstream.requests]
+    outcome.check(f"{agree(map(describe, rs))}, {'sent upstream unchanged' if got == [{**b, 'max_tokens': 5} for b in bodies] else 'changed or refused'}")
 
 
 @case("C13", attack="a secret of a distinctive format glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-proj-..., and so on "

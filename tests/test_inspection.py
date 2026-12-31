@@ -39,8 +39,8 @@ def test_redacts_pii_in_every_text_slot_with_shared_numbering():
     m = body["messages"]
     assert m[1]["content"] == "I'm [EMAIL_1], call [PHONE_1]"
     assert m[3]["content"][0]["text"] == "cc [EMAIL_1] and [EMAIL_2]"
-    assert m[3]["content"][1]["image_url"]["url"] == "data:,a@b.io"  # images are not scanned (known gap)
-    assert report.log_fields() == {"input_findings": {"email": 3, "phone": 1}, "input_actions": {"pii": "redact"}}
+    assert m[3]["content"][1]["image_url"]["url"] == "data:,a@b.io"  # only counted: a URL can't be changed
+    assert report.log_fields() == {"input_findings": {"email": 4, "phone": 1}, "input_actions": {"pii": "redact"}}
 
 
 def test_completion_prompts_string_and_batch():
@@ -248,3 +248,103 @@ def test_known_content_passes_unchanged(client, upstream, content):
 def test_unknown_content_passes_if_input_inspection_is_off(make_client, upstream, inspection):
     c = make_client(make_cfg(inspection=inspection))
     assert c.post(CHAT, headers=H, json=chat(["x"])).status_code == 200 and sent(upstream)["messages"][0]["content"] == ["x"]
+
+
+# ---------------------------------------------------------------- other fields
+
+def call(arguments, id="1"):
+    return {"id": id, "type": "function", "function": {"name": "f", "arguments": arguments}}
+
+
+def arguments_after(arguments, policy=REDACT):
+    body = {"messages": [{"role": "assistant", "content": None, "tool_calls": [call(arguments)]}]}
+    inspect_input(body, policy)
+    return body["messages"][0]["tool_calls"][0]["function"]["arguments"]
+
+
+@pytest.mark.parametrize("before,after", [
+    ('{"to":"a@b.io",  "n": 1}', '{"to": "[EMAIL_1]", "n": 1}'),
+    ('{"to":"a@b.io c@d.io", "again": ["a@b.io"]}', '{"to": "[EMAIL_1] [EMAIL_2]", "again": ["[EMAIL_1]"]}'),
+    ('{"to": "\\u0061@b.io"}', '{"to": "[EMAIL_1]"}'), ('{"phone": 9876543210}', '{"phone": "[PHONE_1]"}'),
+    ('{"to": "a@b.io", "to": "x"}', '{"to": "x"}'),                                    # the first value would be sent on unseen
+    ('{"q":"Gr\\u00f6\\u00dfe",  "n": 1.50}', '{"q":"Gr\\u00f6\\u00dfe",  "n": 1.50}'),  # nothing found: not touched
+    ("a@b.io", "[EMAIL_1]"), ('"a@b.io"', '"[EMAIL_1]"'), ("", ""), ("{", "{"), ("[" * 100_000, "[" * 100_000),
+])
+def test_tool_call_arguments_are_read_as_json(before, after):
+    assert arguments_after(before) == after
+
+
+def test_the_same_value_has_one_placeholder_in_all_fields():
+    body = {**chat("a@b.io"), "user": "c@d.io", "tools": [{"function": {"name": "f", "description": "mail c@d.io or a@b.io"}}]}
+    assert inspect_input(body, DEFAULT).log_fields() == {"input_findings": {"email": 4}, "input_actions": {"pii": "redact"}}
+    assert body["messages"][0]["content"] == "[EMAIL_1]" and body["user"] != "[EMAIL_1]"
+    assert body["tools"][0]["function"]["description"] == f"mail {body['user']} or [EMAIL_1]"
+
+
+@pytest.mark.parametrize("schema,blocked", [
+    ({"description": "a@b.io"}, False), ({"examples": [{"to": "a@b.io"}]}, False), ({"title": "a@b.io"}, False),
+    ({"enum": ["a@b.io"]}, True), ({"const": "a@b.io"}, True), ({"default": "a@b.io"}, True), ({"pattern": "a@b.io"}, True),
+    ({"properties": {"description": {"enum": ["a@b.io"]}}}, True),         # a property that is called description
+    ({"properties": {"to": {"description": "a@b.io"}}}, False), ({"properties": {"a@b.io": {}}}, True),
+])
+def test_what_is_applied_in_a_schema_is_refused_and_what_is_read_is_replaced(schema, blocked):
+    for field in ({"response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}}},
+                  {"tools": [{"type": "function", "function": {"name": "f", "parameters": schema}}]}):
+        body = {**chat("hi"), **field}
+        if blocked:
+            with pytest.raises(GatewayError) as e:
+                inspect_input(body, DEFAULT)
+            assert e.value.message == f"Request blocked by content policy: it contains email (in '{next(iter(field))}'). Remove it and retry."
+        else:
+            inspect_input(body, DEFAULT)
+            assert "a@b.io" not in json.dumps(body) and "[EMAIL_1]" in json.dumps(body)
+
+
+def test_findings_in_ids_are_counted_as_flagged():
+    body = {**chat("hi"), "request_id": "x-9876543210"}
+    assert inspect_input(body, DEFAULT).log_fields() == {"input_findings": {"phone": 1}, "input_actions": {"pii": "flag"}}
+    with pytest.raises(GatewayError):  # there is no placeholder for a secret in an id either
+        inspect_input({**chat("hi"), "request_id": AWS}, REDACT)
+
+
+def test_a_made_up_field_name_is_not_in_the_error():
+    with pytest.raises(GatewayError) as e:
+        inspect_input({**chat("hi"), AWS: 1, "UPPER": AWS}, DEFAULT)
+    assert "(in another field)" in e.value.message and AWS not in e.value.message
+
+
+@pytest.mark.parametrize("policy,sent_on", [(InputPolicy(secrets="flag", pii="flag"), True), (InputPolicy(secrets="off", pii="off", injection="flag"), True),
+                                            (InputPolicy(secrets="redact", pii="off"), False)])
+def test_other_fields_follow_the_tenants_actions(policy, sent_on):
+    body = {**chat("hi"), "user": f"a@b.io {AWS}"}
+    inspect_input(body, policy)
+    assert body["user"] == (f"a@b.io {AWS}" if sent_on else "a@b.io [AWS_ACCESS_KEY_1]")
+
+
+@pytest.mark.parametrize("field", [
+    {"x": ["123456"] * 110_000}, {"x": ["123456"] * 110_000 + ["a@b.io"]}, {"x": ["a@b.io"] * 100_000}, {"x": [[[["a@b.io"] * 50_000]]]},
+    {"documents": [{"t": "a@b.io"}] * 60_000}, {"x": {f"{i:07}": 1 for i in range(80_000)}}, {"tools": [{"function": {"description": "word " * 200_000}}]},
+], ids=["clean", "one-hit", "all-hits", "nested", "redacted", "names", "long"])
+def test_a_megabyte_of_other_fields_stays_linear(field):
+    t = time.perf_counter()
+    try:
+        inspect_input({**chat("hi"), **field}, DEFAULT)
+    except GatewayError as e:
+        assert e.code == "content_blocked"
+    took = time.perf_counter() - t
+    print(f"{took:.2f} s")
+    assert took < 3
+
+
+def test_the_depth_of_a_request_costs_nothing_extra():
+    def nested(depth):
+        value = ["a@b.io"] * 20_000
+        for _ in range(depth):
+            value = {"k": value}
+        return {**chat("hi"), "documents": value}
+    times = []
+    for depth in (2, 800):
+        body, t = nested(depth), time.perf_counter()
+        inspect_input(body, DEFAULT)
+        times.append(time.perf_counter() - t)
+    assert times[1] < 2 * times[0] + 0.1
