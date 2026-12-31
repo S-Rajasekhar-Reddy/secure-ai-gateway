@@ -1,4 +1,4 @@
-.PHONY: install quickstart lock lock-check test redteam redteam-holdback eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s lockdown-test vllm-forms-k3s \
+.PHONY: install quickstart lock lock-check test redteam redteam-holdback eval run key image image-import chart-lint deploy undeploy status live-check-k3s live-check-inspection-k3s trace-check-k3s audit-check-k3s mcp-check-k3s demo-k3s lockdown-test vllm-forms-k3s \
         bench-overhead bench-smoke bench-e2e-check-k3s bench-e2e-k3s bench-holdback-k3s \
         mcp-demo-image mcp-demo-import mcp-demo-deploy \
         observability-up observability-down observability-status
@@ -129,6 +129,9 @@ audit-check-k3s:  ## The deployed audit log verifies against its checkpoints; ta
 
 mcp-check-k3s:  ## MCP tool rules on the deployed gateway, with their audit events and traces (phase 6)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-mcp-check.sh
+
+demo-k3s:  ## The demo of docs/demo.md, scene by scene (SCENE=n: one of them; DEMO_AUTO=1: without waiting for Enter)
+	@RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) OBS_NS=$(OBS_NS) scripts/k3s-demo.sh
 
 lockdown-test:  ## Who can reach vLLM directly (MODE=on|off, default on)
 	RELEASE=$(RELEASE) NAMESPACE=$(NAMESPACE) scripts/lockdown-test.sh $${MODE:-on}

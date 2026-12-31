@@ -88,6 +88,7 @@ scripts/live_check_inspection.py  same, for input and output inspection
 scripts/live_check_mcp.py  MCP SDK client check of the tool rules, against deploy/mcp-demo/server.py
 scripts/mcp_check.py  the audit events and traces of those calls
 scripts/verify_audit.py  checks an audit log's hash chain and checkpoints
+scripts/k3s-demo.sh   make demo-k3s: the five scenes of docs/demo.md
 scripts/quickstart.py  make quickstart: the gateway in front of a fake model (quickstart_upstream.py)
 scripts/vllm_forms.py  which unusual request forms vLLM itself accepts (red-team C11, C12)
 scripts/bench_overhead.py  latency the gateway adds, against a fake upstream; results in bench/results/

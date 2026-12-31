@@ -74,3 +74,16 @@ def test_bad_traces_fail(doc, expected):
 def test_keeps_waiting_until_vllm_has_reported():
     assert not trace_check.complete(trace_check.spans_of(tempo_doc(llm_spans=0)))
     assert not trace_check.complete(trace_check.spans_of({"status": "COMPLETE"}))
+
+
+def test_the_demo_s_list_and_link(monkeypatch):
+    monkeypatch.syspath_prepend(Path(__file__).parent.parent / "scripts")
+    from demo_trace import link, tree
+    spans = [{"id": i, "parent": p, "name": n, "service": "s", "start": s, "end": e} for i, p, n, s, e in (
+        ("c", "b", "llm_request", 3, 2_000_003), ("a", "caller", "gateway.request", 0, 5_000_000),
+        ("b", "a", "upstream", 2, 4_000_002), ("d", "a", "auth", 1, 1))]
+    lines = tree(spans)
+    assert [line[:28].rstrip() for line in lines] == ["gateway.request", "  auth", "  upstream", "    llm_request"]
+    assert "4.0 ms" in lines[2]
+    url = link("ab" * 16, "http://localhost:13000")
+    assert url.startswith("http://localhost:13000/explore?") and "ab" * 16 in url and " " not in url
