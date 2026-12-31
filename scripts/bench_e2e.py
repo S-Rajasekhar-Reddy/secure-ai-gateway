@@ -2,7 +2,7 @@
 (docs/design.md, phase 7, section 3b).
 
     python scripts/bench_e2e.py plan       # the runs and how long they take
-    python scripts/bench_e2e.py check      # a short version of every kind of run, about 5 minutes; results go to a temporary folder
+    python scripts/bench_e2e.py check      # every setting for a few seconds with 32 clients, about 90 seconds; results go to a temporary folder
     python scripts/bench_e2e.py run        # all of them, over an hour; leave the machine alone meanwhile
     python scripts/bench_e2e.py summary    # tables from the raw files
 
@@ -199,7 +199,7 @@ def access_log(since: str) -> dict:
 # ---------------------------------------------------------------- commands
 
 def run(folder: Path, repeats: int, short: bool = False) -> int:
-    todo = [r for r in base.matrix(CELLS, repeats) if not (folder / base.name(*r)).exists()]
+    todo = [r for r in base.matrix(CELLS, repeats) if (r[2] == max(LEVELS) or not short) and not (folder / base.name(*r)).exists()]
     if not short and base._out("git", "-C", str(ROOT), "status", "--porcelain", "--", "scripts", "charts"):
         sys.exit("the scripts or the chart have uncommitted changes: the results must name a commit")
     running, watch = deployed(), Watch(1 if short else 4)

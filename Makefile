@@ -129,7 +129,7 @@ bench-smoke:  ## The same in under 20 seconds: p50 direct and through the gatewa
 	@$(PY) scripts/bench_overhead.py smoke
 
 # The same requests to vLLM on k3s, directly and through the deployed gateway. The bench tenants are in values-local.yaml.
-bench-e2e-check-k3s:  ## A short version of every kind of run, about 5 minutes; keeps no results
+bench-e2e-check-k3s:  ## Every setting for a few seconds, about 90 seconds; keeps no results
 	$(PY) scripts/bench_e2e.py check
 
 bench-e2e-k3s:  ## End-to-end latency, over an hour; go on after an interruption by running it again
