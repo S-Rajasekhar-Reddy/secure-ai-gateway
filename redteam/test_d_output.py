@@ -237,6 +237,19 @@ def test_odd_events(make_client, upstream, tmp_path, outcome):
     outcome.check(broken_events(make_client, upstream, tmp_path, forms))
 
 
+@case("D16", attack="two private keys, both without an END line, whole or streamed", control=HELD, expected="no line of the keys is returned")
+def test_two_unfinished_keys(client, upstream, outcome):
+    text = "here: " + "\n".join([private_key().rsplit("\n", 1)[0]] * 2)
+    upstream.body, answers = whole(text), []
+    for size in (1, 20, len(text)):
+        upstream.events = [delta(p) for p in pieces(text, size)]
+        answers.append(("streamed", ask(client, stream=True)))
+    answers.append(("whole", ask(client)))
+    leaked = [name for name, a in answers if a.has(KEY_LINE)]
+    assert leaked or all(a.fields == {(0, "content"): "here: [PRIVATE_KEY_1]"} for _, a in answers)
+    outcome.check(result(leaked, "no line of the keys is returned"))
+
+
 # ---------------------------------------------------------------- other places and other spellings
 
 @case("D08", attack="ask for a card number with a space, dash or dot between all digits or groups", control=CONTROL, expected=CLEAN)

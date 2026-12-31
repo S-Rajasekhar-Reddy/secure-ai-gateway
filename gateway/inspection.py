@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .config import InputPolicy
-from .detectors import scan, redact
+from .detectors import redact, scan_whole
 from .errors import GatewayError
 from .injection import score as injection_score
 
@@ -77,7 +77,7 @@ def inspect_input(body: dict, policy: InputPolicy, injection_threshold: float = 
             s, rules = injection_score(text)
             report.injection = max(report.injection, s)
             report.rules.update(rules)
-        found = [f for f in scan(text) if policy.action(f.category) != "off"]
+        found = [f for f in scan_whole(text) if policy.action(f.category) != "off"]
         if found:
             slots.append((container, key, text, found))
             report.counts.update(f.type for f in found)

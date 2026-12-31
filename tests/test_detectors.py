@@ -4,7 +4,7 @@ import json
 import pytest
 
 from gateway.detectors import (PII, SECRETS, Finding, _VERHOEFF_D, _VERHOEFF_P, luhn_ok, redact, scan,
-                               verhoeff_ok)
+                               scan_whole, verhoeff_ok)
 
 
 def verhoeff_digit(body: str) -> str:
@@ -131,6 +131,45 @@ def test_scan_is_fast_on_large_benign_text():
 
 NESTED = base64.urlsafe_b64encode(b'{"alg":' + b"[" * 75_000).decode().rstrip("=") + ".aaaaaaaa"
 _B, _E = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+
+
+LINE = "MIIEow" * 7  # 42 characters
+
+
+@pytest.mark.parametrize("body,is_key", [
+    ("\n" + LINE, True), ("\\n" + LINE, True), ("\r\n> " + LINE, True), (LINE, True),
+    ("\n" + "MIIEowIB\n" * 5, True), ("\\n" + "MIIEowIB\\n" * 5, True), ("\r\n> " + "MIIEowIB\r\n> " * 5, True),
+    ("\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\n" + LINE, True),
+    ("\n" + LINE[:39], False), ("", False), ("\n...", False), (" is the first line, and the rest of the file is base64", False),
+    ("\nWhat comes after it?\n\nAnd which tool writes it that way?", False),
+])
+def test_unfinished_key_needs_key_text(body, is_key):
+    text = "a@b.io " + _B + body
+    want = [("email", 0, 6)] + ([("private_key", 7, len(text))] if is_key else [])
+    assert [(f.type, f.start, f.end) for f in scan_whole(text)] == want
+    assert types(text) == ["email"]                   # scan() itself knows whole keys only
+
+
+def test_unfinished_key_runs_from_the_first_begin_without_an_end():
+    done = f"{_B}\n{LINE}\n{_E}"
+    text = f"{done} and {_B}\n{LINE}\n{_B}\n{LINE} a@b.io"
+    assert [(f.type, f.start, f.end) for f in scan_whole(text)] == [
+        ("private_key", 0, len(done)), ("private_key", len(done) + 5, len(text))]
+
+
+def test_secret_that_runs_into_an_unfinished_key_goes_with_it():
+    text = "k sk-" + "a" * 30 + _B + "\n" + LINE
+    assert redact(text, scan_whole(text)) == "k [PRIVATE_KEY_1]"
+
+
+@pytest.mark.parametrize("body", ["a " * 50_000, "a" * 39 + "\n" * 100_000 + "!", ("a" * 39 + " ") * 2_500,
+                                  "a" + " " * 100_000, "\\n" * 50_000, "> " * 50_000, _B * 3_000],
+                         ids=["words", "line-breaks", "just-short", "spaces", "escapes", "quotes", "begins"])
+def test_search_for_key_text_stays_linear(body):
+    import time
+    t = time.perf_counter()
+    scan_whole(_B + body)
+    assert time.perf_counter() - t < 0.5
 
 
 @pytest.mark.parametrize("text", [

@@ -7,7 +7,7 @@ import pytest
 from gateway import output_filter
 from gateway.config import DirectionPolicy
 from gateway.handlers import _UsageTap
-from gateway.output_filter import StreamFilter, inspect_response, scan_output
+from gateway.output_filter import StreamFilter, inspect_response
 
 from .conftest import KEY_A, USAGE, make_cfg
 
@@ -167,10 +167,30 @@ def test_inspect_response_block_empties_choice():
     assert c["message"]["reasoning_content"] == ""
 
 
-def test_scan_output_final_flags_unterminated_key_only_at_the_end():
-    text = "x " + PEM[:200]
-    assert scan_output(text, final=False) == []
-    assert [f.type for f in scan_output(text, final=True)] == ["private_key"]
+MENTION = "A key file starts with -----BEGIN PRIVATE KEY----- and then has lines of base64. " + "More text. " * 40
+
+
+@pytest.mark.parametrize("size", [1, 16, 5000])
+def test_mentioned_begin_line_passes_in_an_answer(size):
+    events, f, _ = run(chunks(MENTION, size))
+    assert text_of(events) == MENTION and not f.report.counts
+    body = {"choices": [{"message": {"content": MENTION}}]}
+    assert not inspect_response(body, REDACT).counts and body["choices"][0]["message"]["content"] == MENTION
+
+
+def test_mentioned_begin_line_is_held_only_up_to_the_limit(monkeypatch):
+    monkeypatch.setattr(output_filter, "_HOLD_MAX", 200)
+    f = StreamFilter(REDACT, 64)
+    first = f.process(chunks(MENTION[:220], 220, finish=False, done=False))
+    assert text_of([first[6:-2].decode()]) == MENTION[:23]     # held from the BEGIN line on
+    second = f.process(chunks(MENTION[220:300], 80, finish=False, done=False))
+    assert text_of([second[6:-2].decode()]) == MENTION[23:300 - 64]
+
+
+@pytest.mark.parametrize("size", [1, 16, 5000])
+def test_key_after_a_mention_is_redacted(size):
+    events, f, _ = run(chunks("It starts with -----BEGIN PRIVATE KEY-----, like\n" + PEM[:300], size))
+    assert text_of(events) == "It starts with [PRIVATE_KEY_1]" and f.report.counts == {"private_key": 1}
 
 
 # ---------------------------------------------------------------- JWTs in streams

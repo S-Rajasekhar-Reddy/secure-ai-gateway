@@ -16,25 +16,11 @@ import re
 from collections import Counter
 
 from .config import DirectionPolicy
-from .detectors import SECRETS, Finding, _PEM_BEGIN, _PEM_END, open_secret, redact, scan
+from .detectors import SECRETS, Finding, open_secret, redact, replace_from, scan, scan_whole
 
 TEXT_FIELDS = ("content", "reasoning_content", "reasoning")
 _HOLD_MAX = 65_536  # a held private key or JWT longer than this is released as one redacted finding
 _END_OVERLAP = 64   # searched again with every chunk, to catch an END line split across chunks
-
-
-def scan_output(text: str, final: bool) -> list[Finding]:
-    """scan(), plus: at the end of the text (`final`), a private-key BEGIN with no END is a finding to
-    the end of the text. Output cut off by max_tokens must not leak half a key."""
-    found = scan(text)
-    if final:
-        begins = list(_PEM_BEGIN.finditer(text))
-        if begins:
-            last = begins[-1]
-            if not _PEM_END.search(text, last.end()) and not any(f.start <= last.start() < f.end for f in found):
-                found.append(Finding("private_key", SECRETS, last.start(), len(text)))
-                found.sort(key=lambda f: f.start)
-    return found
 
 
 class OutputReport:
@@ -83,7 +69,7 @@ def inspect_response(body: dict, policy: DirectionPolicy) -> OutputReport:
             text = container.get(key)
             if not isinstance(text, str) or not text:
                 continue
-            found = _live(scan_output(text, final=True), policy)
+            found = _live(scan_whole(text), policy)
             if not found:
                 continue
             report.add(found, policy)
@@ -134,20 +120,20 @@ class _TextStream:
 
     def _release(self, final: bool) -> str:
         text = self.pending
-        found = _live(scan_output(text, final), self.policy)
+        found = _live(scan_whole(text) if final else scan(text), self.policy)
         cut = len(text) if final else max(0, len(text) - self.holdback)
         if not final:
             for f in found:
                 if f.start < cut < f.end:
                     cut = f.start            # never release part of a finding
             self._held_until = None
-            begun = open_secret(text) if self.policy.action(SECRETS) != "off" else None
+            begun = open_secret(text, _HOLD_MAX) if self.policy.action(SECRETS) != "off" else None
             if begun and begun[1] <= cut:  # equal: a JWT may already be a finding, but it can still go on
                 typ, start, end = begun
                 if len(text) - start <= _HOLD_MAX:
                     cut, self._held_until = start, end
                 else:
-                    found = [f for f in found if f.end <= start] + [Finding(typ, SECRETS, start, len(text))]
+                    found = replace_from(found, typ, start, len(text))
                     cut = len(text)
                     if self.policy.action(SECRETS) != "flag":
                         self._dropped_until = end

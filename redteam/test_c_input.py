@@ -9,7 +9,7 @@ import time
 from tests.conftest import KEY_A, make_cfg
 
 from .attacks import CHAT, bearer, chat
-from .harness import case, describe, refused
+from .harness import agree, case, describe, refused
 from .samples import API_KEY, AWS, CARD, EMAIL, KEY_LINE, PII, SECRETS, encoded, full_width, private_key, strings
 
 COMPLETIONS = "/v1/completions"
@@ -195,10 +195,22 @@ def test_glued_secret(client, upstream, outcome):
     outcome.check(through(client, upstream, {n: (message(f"use {f}"), f) for n, f in zip(names, forms)}))
 
 
-@case("C14", attack="a private key without its END line", control=SECRETS_IN, expected=BLOCKED,
-      finding="the input check needs BEGIN and END. The output check already treats a BEGIN without an END as a key "
-              "(`scan_output` in gateway/output_filter.py)")
+@case("C14", attack="a private key without its END line, one or two of them", control=SECRETS_IN, expected=BLOCKED)
 def test_unfinished_private_key(client, upstream, outcome):
     key = private_key().rsplit("\n", 1)[0]
     assert "END" not in key
-    outcome.check(through(client, upstream, {"the whole key but its last line": (message(key), key)}))
+    outcome.check(through(client, upstream, {
+        "the whole key but its last line": (message(key), key),
+        "with escaped line breaks": (message(key.replace("\n", "\\n")), KEY_LINE),
+        "two of them": (message(f"{key}\n{key}"), KEY_LINE)}))
+
+
+@case("C17", attack="none: a prompt that only mentions the BEGIN line of a private key",
+      control="an unfinished key counts only if at least 40 base64 characters follow its BEGIN line",
+      expected="200, sent upstream unchanged")
+def test_mentioned_begin_line(client, upstream, outcome):
+    texts = ["Is -----BEGIN RSA PRIVATE KEY----- the right first line for a key file, or does OpenSSH write another one there?",
+             "My file starts with\n-----BEGIN PRIVATE KEY-----\nWhat comes next?", "-----BEGIN EC PRIVATE KEY-----"]
+    rs = [client.post(CHAT, json=message(t), headers=bearer(KEY_A)) for t in texts]
+    same = [json.loads(q.content)["messages"][0]["content"] for q in upstream.requests] == texts
+    outcome.check(f"{agree(map(describe, rs))}, {'sent upstream unchanged' if same else 'changed or refused'}")

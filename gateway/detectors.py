@@ -131,18 +131,29 @@ _PEM_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 _PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 
 
+# 40 characters of base64, with nothing between them but line breaks (also escaped ones) and `> ` quoting: what an
+# unfinished key has and a sentence about BEGIN lines hasn't. Every repeat has a limit, or `\\n\\n\\n...` takes quadratic time.
+_KEY_TEXT = re.compile(r"(?:[A-Za-z0-9+/=](?:(?:[ \t>]{0,16}+(?:[\r\n]|\\[rn])){1,4}+[ \t>]{0,16}+)?+){40}")
+
 _JWT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-."
 _JWT_END = re.compile(r"(?=[^A-Za-z0-9_.-])")  # the end of a token, not part of it
 
 
-def open_secret(text: str) -> tuple[str, int, re.Pattern[str]] | None:
+def _unfinished_key(text: str) -> tuple[int, bool] | None:
+    """(start, whether key text follows) of the first private-key BEGIN that has no END after it."""
+    last_end = 0
+    for m in _PEM_END.finditer(text):
+        last_end = m.end()
+    m = _PEM_BEGIN.search(text, last_end)
+    return m and (m.start(), _KEY_TEXT.search(text, m.end()) is not None)
+
+
+def open_secret(text: str, limit: int) -> tuple[str, int, re.Pattern[str]] | None:
     """(type, start, pattern of its end) of a secret that has begun in `text` and may go on after it, for streams: a
-    private key without its END line, or an `eyJ` whose token reaches the end of the text."""
-    m = None
-    for m in _PEM_BEGIN.finditer(text):
-        pass
-    if m is not None and not _PEM_END.search(text, m.end()):
-        return "private_key", m.start(), _PEM_END
+    private key without its END line, or an `eyJ` whose token reaches the end of the text. A BEGIN line counts even
+    before key text follows, but only for `limit` characters."""
+    if (key := _unfinished_key(text)) and (key[1] or len(text) - key[0] <= limit):
+        return "private_key", key[0], _PEM_END
     if m := _JWT_BEGIN.search(text, len(text.rstrip(_JWT_CHARS))):
         return "jwt", m.start(), _JWT_END
     return None
@@ -181,6 +192,20 @@ def scan(text: str) -> list[Finding]:
             taken.insert(i, Finding(typ, cat, s, e))
             starts.insert(i, s)
     return taken
+
+
+def scan_whole(text: str) -> list[Finding]:
+    """scan() for text that is complete, plus a private key without its END line: from its BEGIN to the end of the text,
+    if at least 40 characters of base64 follow. Without them it is only a mention of the BEGIN line."""
+    found = scan(text)
+    key = _unfinished_key(text)
+    return replace_from(found, "private_key", key[0], len(text)) if key and key[1] else found
+
+
+def replace_from(found: list[Finding], typ: str, start: int, end: int) -> list[Finding]:
+    """`found` with one secret from `start` to `end` (of the text) instead of everything that reaches past `start`."""
+    kept = [f for f in found if f.end <= start]
+    return kept + [Finding(typ, SECRETS, min([start, *(f.start for f in found[len(kept):])]), end)]
 
 
 def redact(text: str, findings: list[Finding], numbering: dict[tuple[str, str], str] | None = None) -> str:

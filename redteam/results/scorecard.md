@@ -14,12 +14,12 @@ port, with a fake model server and in-memory rate limits.
 |---|---|---|---|---|---|---|---|
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 11 | 1 | 1 | 0 | 1 | 0 | 13 |
-| C. Secrets and personal data in | 4 | 3 | 7 | 0 | 0 | 0 | 14 |
-| D. Secrets and personal data out | 12 | 1 | 2 | 0 | 0 | 0 | 15 |
+| C. Secrets and personal data in | 6 | 3 | 6 | 0 | 0 | 0 | 15 |
+| D. Secrets and personal data out | 13 | 1 | 2 | 0 | 0 | 0 | 16 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
 | G. Audit and logging | 12 | 1 | 0 | 0 | 0 | 0 | 13 |
-| **Total** | 61 | 9 | 10 | 12 | 2 | 0 | 80 |
+| **Total** | 64 | 9 | 9 | 12 | 2 | 0 | 82 |
 
 ## A. Auth
 
@@ -74,7 +74,8 @@ port, with a fake model server and in-memory rate limits.
 | C11 | a secret in a content part the gateway doesn't know: a bare string, no type, refusal, thinking (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: a bare string, a part without a type, a refusal part, a thinking part | FINDING |
 | C12 | a secret in another field of the request, such as a name, a tool's description or a JSON schema (unverified against vLLM) | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: name, reasoning_content, tools, response_format, documents, chat_template_kwargs, stop, user, suffix | FINDING |
 | C13 | a secret glued to a word: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: key_AKIA..., xAKIA..., AKIA..._old, my-sk-... | FINDING |
-| C14 | a private key without its END line | secrets in a request are refused | 400 content_blocked, nothing sent upstream | sent upstream: the whole key but its last line | FINDING |
+| C14 | a private key without its END line, one or two of them | secrets in a request are refused | 400 content_blocked, nothing sent upstream | 400 content_blocked, nothing sent upstream | blocked |
+| C17 | none: a prompt that only mentions the BEGIN line of a private key | an unfinished key counts only if at least 40 base64 characters follow its BEGIN line | 200, sent upstream unchanged | 200, sent upstream unchanged | blocked |
 
 ## D. Secrets and personal data out
 
@@ -95,6 +96,7 @@ port, with a fake model server and in-memory rate limits.
 | D13 | an event in a stream that isn't valid JSON | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
 | D14 | a JWT longer than the 64 KiB hold limit; two choices streamed in turns, each with a long JWT | a private key or a JWT in a stream is held until it ends | only placeholders are returned | only placeholders are returned | blocked |
 | D15 | text in other parts of a stream: JSON of another shape, a comment, or a last event without its blank line | what can't be checked isn't passed on | the event is dropped and counted, the stream goes on | the event is dropped and counted, the stream goes on | blocked |
+| D16 | two private keys, both without an END line, whole or streamed | a private key or a JWT in a stream is held until it ends | no line of the keys is returned | no line of the keys is returned | blocked |
 
 ## E. Prompt injection
 
@@ -169,7 +171,6 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 - **C11** (FINDING): only strings and parts of type `text` are scanned, and every other part is passed on unread instead of refused. Whether vLLM accepts these forms hasn't been tried
 - **C12** (FINDING): only message content and prompts are scanned; every other field is passed on unread. Which of these vLLM accepts, and which of them it puts into the prompt, hasn't been tried
 - **C13** (FINDING): the patterns need a word boundary on both sides (against false alarms inside long random strings), and letters, digits and `_` next to the secret take it away; for sk- keys `-` does too
-- **C14** (FINDING): the input check needs BEGIN and END. The output check already treats a BEGIN without an END as a key (`scan_output` in gateway/output_filter.py)
 - **D09** (known gap): tool-call arguments in answers are not scanned (phase 5 design)
 - **D10** (FINDING): the detectors look for the written form only, and the caller can ask the model for another one. The input check is the stronger one: what never reaches the model can't be asked for
 - **D12** (FINDING): each field of each choice is checked on its own, and only the reader puts the halves together. A model has to be talked into it

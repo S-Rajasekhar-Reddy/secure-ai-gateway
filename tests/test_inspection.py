@@ -160,3 +160,11 @@ def test_estimate_uses_redacted_text(make_client, upstream, caplog):
     assert sent(upstream)["messages"][0]["content"] == "[PRIVATE_KEY_1]"
     # ~4 KB of key would add ~1000 tokens to the estimate; redacted, it adds a handful.
     assert with_key - reserved("hi") < 10
+
+
+def test_unfinished_key_is_redacted_to_the_end_of_the_text():
+    key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA\n" * 5
+    body = {"messages": [{"role": "user", "content": f"my key: {key}"}, {"role": "user", "content": "thanks"}]}
+    report = inspect_input(body, InputPolicy(secrets="redact", pii="redact", injection="off"))
+    assert [m["content"] for m in body["messages"]] == ["my key: [PRIVATE_KEY_1]", "thanks"]
+    assert report.counts == {"private_key": 1}
