@@ -1,0 +1,88 @@
+{
+ "commit": "95dfeeb833d7f8b07ea0e3f048e04bf13ba8b1cd",
+ "machine": {
+  "cpu": "AMD Ryzen 9 9955HX3D 16-Core Processor",
+  "logical_cpus": 32,
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "wsl2": true,
+  "governor": "not visible",
+  "python": "3.12.3",
+  "packages": {
+   "uvicorn": "0.58.0",
+   "uvloop": "0.24.0",
+   "httptools": "0.9.0",
+   "httpx": "0.29.0",
+   "starlette": "1.11.2",
+   "fastapi": "0.170.4",
+   "redis": "8.2.1",
+   "opentelemetry-sdk": "1.46.2"
+  },
+  "redis_server": "Redis server v=7.4.12"
+ },
+ "start": {
+  "at": "2026-12-31T05:28:03+0000",
+  "load_average": [
+   0.99072265625,
+   0.69091796875,
+   0.609375
+  ],
+  "top_cpu": [
+   {
+    "process": "k3s-server",
+    "cpu_percent": 8.5
+   },
+   {
+    "process": "MainThread",
+    "cpu_percent": 4.5
+   },
+   {
+    "process": "containerd",
+    "cpu_percent": 2.0
+   },
+   {
+    "process": "envoy",
+    "cpu_percent": 2.0
+   },
+   {
+    "process": "containerd-shim",
+    "cpu_percent": 1.0
+   }
+  ],
+  "power_plan": "Balanced",
+  "on_ac": true
+ },
+ "end": {
+  "at": "2026-12-31T06:28:43+0000",
+  "load_average": [
+   1.671875,
+   1.33447265625,
+   1.24267578125
+  ],
+  "top_cpu": [
+   {
+    "process": "k3s-server",
+    "cpu_percent": 9.0
+   },
+   {
+    "process": "MainThread",
+    "cpu_percent": 7.5
+   },
+   {
+    "process": "containerd",
+    "cpu_percent": 2.0
+   },
+   {
+    "process": "grafana",
+    "cpu_percent": 2.0
+   },
+   {
+    "process": "envoy",
+    "cpu_percent": 1.5
+   }
+  ],
+  "power_plan": "Balanced",
+  "on_ac": true
+ },
+ "minutes": 60.7,
+ "failed_runs": 0
+}
