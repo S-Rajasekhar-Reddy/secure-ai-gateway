@@ -56,13 +56,13 @@ audit:
     existingClaim: ""        # use this claim instead of creating one
     storageClass: ""         # empty = the cluster's default
     accessMode: ReadWriteOnce
-    size: 1Gi
+    size: 1Gi                # not a limit on k3s's local-path: there the log can grow until the node's disk is full
   # Prometheus alerts for a volume that is filling up (a PrometheusRule). auto: only if the cluster has the Prometheus
   # Operator's API. true: always, and an error without it. false: never.
   alerts:
     enabled: auto
     labels: {}               # if your Prometheus only picks up rules with certain labels
-    volumeFreeBelow: 0.2     # share of the volume
+    volumeFreeBelow: 0.2     # share of the volume; on k3s's local-path, of the node's disk
     nodeFreeBelow: 0.1       # share of the node's disk, for storage that is a directory on it
     nodeMountpoint: /
 

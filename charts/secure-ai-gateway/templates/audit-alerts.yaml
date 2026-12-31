@@ -26,18 +26,20 @@ spec:
     - name: secure-ai-gateway.audit
       rules:
         - alert: GatewayAuditVolumeFillingUp
+          # min by: k3s reports every volume twice (jobs kubelet and apiserver), which would be two alerts.
           expr: |
-            kubelet_volume_stats_available_bytes{ {{- $sel -}} }
-              / kubelet_volume_stats_capacity_bytes{ {{- $sel -}} }
-              < {{ $a.volumeFreeBelow }}
+            min by (namespace, persistentvolumeclaim) (
+              kubelet_volume_stats_available_bytes{ {{- $sel -}} }
+                / kubelet_volume_stats_capacity_bytes{ {{- $sel -}} }
+            ) < {{ $a.volumeFreeBelow }}
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "The gateway's audit volume is filling up"
             description: {{ printf "Only {{ $value | humanizePercentage }} of volume %s is free. %s" $claim $full | quote }}
-        # Some storage, such as k3s's local-path, has no volume of its own and may report nothing above: it is a directory
-        # on the node's disk.
+        # On k3s's local-path a volume is a directory on the node's disk. The alert above then gets the numbers of that whole
+        # disk, not of the claim, so both watch the same thing. Other storage of this kind may report nothing above.
         - alert: GatewayNodeDiskFillingUp
           expr: |
             min by (instance) (
