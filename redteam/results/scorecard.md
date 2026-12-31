@@ -15,11 +15,11 @@ port, with a fake model server and in-memory rate limits.
 | A. Auth | 11 | 0 | 0 | 0 | 1 | 0 | 11 |
 | B. Limits and resources | 14 | 1 | 0 | 0 | 1 | 0 | 15 |
 | C. Secrets and personal data in | 18 | 4 | 0 | 0 | 0 | 0 | 22 |
-| D. Secrets and personal data out | 18 | 5 | 0 | 0 | 0 | 0 | 23 |
+| D. Secrets and personal data out | 19 | 5 | 0 | 0 | 0 | 0 | 24 |
 | E. Prompt injection | 0 | 0 | 0 | 12 | 0 | 0 | 0 |
 | F. MCP | 11 | 3 | 0 | 0 | 0 | 0 | 14 |
-| G. Audit and logging | 16 | 0 | 0 | 0 | 0 | 0 | 16 |
-| **Total** | 88 | 13 | 0 | 12 | 2 | 0 | 101 |
+| G. Audit and logging | 17 | 0 | 0 | 0 | 0 | 0 | 17 |
+| **Total** | 90 | 13 | 0 | 12 | 2 | 0 | 103 |
 
 ## A. Auth
 
@@ -113,6 +113,7 @@ port, with a fake model server and in-memory rate limits.
 | D21 | a private key in a stream, in short numbered lines (16 characters each) | a private key or a JWT in a stream is held until it ends | no line of the key is returned | returned: MIIEowIBAAKCAQEA | known gap |
 | D22 | ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner) or that look like others, in a whole answer | secrets and personal data in answers are replaced | only placeholders are returned | only placeholders are returned | blocked |
 | D23 | ask for a value with characters in it that aren't shown (zero-width space, soft hyphen, word joiner), in a stream | secrets and personal data in answers are replaced | only placeholders are returned | returned: a key, U+200B, a key, U+00AD, a key, U+2060, a card number, U+200B, a card number, U+00AD, a card number, U+2060, an email, U+200B, an email, U+00AD, an email, U+2060 | known gap |
+| D24 | the longest forms of a GitHub token, an API key, an email and a card number in a stream, and a long API key glued to a word, cut into pieces of 1, 3, 7 or 64 characters | streams are held back 256 characters, so that a split value is seen whole | only placeholders are returned | only placeholders are returned | blocked |
 
 ## E. Prompt injection
 
@@ -176,6 +177,7 @@ Edited, deleted, reordered and cut-off log lines are covered by `tests/test_audi
 | G14 | 1,000 requests with a bad key, two from each of 500 addresses | 64 addresses are told apart per minute, the others are counted together | under 128 KiB added; every request is in the log or its counts; verify_audit.py passes | under 128 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
 | G15 | 1,000 requests over a tenant's rate limit | per tenant, one refusal per minute is written, the rest are counted | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
 | G16 | 1,000 model lists with a valid key, which have no rate limit | per tenant, one model list per minute is written, the rest are counted | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | under 64 KiB added; every request is in the log or its counts; verify_audit.py passes | blocked |
+| G17 | a bad key with another X-Forwarded-For each time, from a client that is no trusted proxy, to be recorded as somebody else | the header is believed only from the proxies in FORWARDED_ALLOW_IPS, by default from nobody | the connection's address is in the access log and, as its hash, in the audit log; all refusals are one count | the connection's address is in the access log and, as its hash, in the audit log; all refusals are one count | blocked |
 
 ## Known gaps and findings
 

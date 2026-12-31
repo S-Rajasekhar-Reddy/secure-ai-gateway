@@ -82,7 +82,7 @@ Two questions: can a client get past a control the gateway claims to enforce, an
 
 | Done when | Evidence |
 |---|---|
-| The attack suite runs in CI on every push to `main` and every pull request, with at least 60 pass/fail cases, each blocked or a listed known gap | 101 cases: 88 blocked, 13 known gaps, none left undecided ([scorecard](redteam/results/scorecard.md)). [The workflow](.github/workflows/ci.yml) also runs the unit tests, checks the locked dependencies and lints the chart; the badge at the top shows its state on `main` |
+| The attack suite runs in CI on every push to `main` and every pull request, with at least 60 pass/fail cases, each blocked or a listed known gap | 103 cases (two added in phase 8): 90 blocked, 13 known gaps, none left undecided ([scorecard](redteam/results/scorecard.md)). [The workflow](.github/workflows/ci.yml) also runs the unit tests, checks the locked dependencies and lints the chart; the badge at the top shows its state on `main` |
 | Added latency is published at p50 and p99, gateway only and with a real model, as the median of 3 runs with the spread | [Gateway only](bench/results/phase7/overhead/summary.md): 102 runs. [With vLLM on k3s](bench/results/phase7/e2e/summary.md): 63 runs. No failed runs or requests; the raw file of every run is next to each summary |
 
 ### Red-team suite
@@ -92,10 +92,10 @@ Two questions: can a client get past a control the gateway claims to enforce, an
 | A. Auth | 11 | 0 | 11 |
 | B. Limits and resources | 14 | 1 | 15 |
 | C. Secrets and personal data in requests | 18 | 4 | 22 |
-| D. Secrets and personal data in answers | 18 | 5 | 23 |
+| D. Secrets and personal data in answers | 19 | 5 | 24 |
 | F. MCP | 11 | 3 | 14 |
-| G. Audit and logging | 16 | 0 | 16 |
-| **Total** | **88** | **13** | **101** |
+| G. Audit and logging | 17 | 0 | 17 |
+| **Total** | **90** | **13** | **103** |
 
 The suite attacks the gateway, not the model, and uses a fake model server. Whether the model itself can be talked into
 something is a question for tools such as garak or promptfoo. A known gap that closes unnoticed fails the run, so the
@@ -411,6 +411,7 @@ scripts/bench_e2e.py  the same with P1's vLLM on k3s; bench_e2e_load.py is its l
 deploy/               tracing backend (Collector, Tempo) and the MCP test server's image and manifests
 charts/               Helm chart (k3s); Dockerfile builds the image
 docs/design.md        design, threat model, decisions, plan
+docs/cve-scan.md      known flaws in the images (grype), with a decision for each
 ```
 
 ## License

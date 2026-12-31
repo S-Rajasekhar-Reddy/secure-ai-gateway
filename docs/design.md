@@ -5,7 +5,7 @@ image and Helm chart on k3s. Phase 5 done 20 Dec: secrets and PII inspection of 
 output (streamed and not) and prompt-injection heuristics, built and measured. Phase 6 done 30 Dec: gateway
 tracing, the tamper-evident audit log and the MCP proxy with tool permission rules, built and deployed; all three
 done criteria pass on k3s (results in the README). Phase 7 built 31 Dec: the red-team suite (101 pass/fail cases: 88 blocked,
-13 known gaps) runs in CI, and the added latency is measured alone and with P1's vLLM (results in the README).
+13 known gaps) runs in CI, and the added latency is measured alone and with P1's vLLM (results in the README). Phase 8 started 31 Dec.
 
 ## Problem
 
@@ -719,7 +719,7 @@ both alerts. One file of the audit log has no checkpoint: the gateway and the Co
 lost checkpoint wasn't sent again at shutdown if nothing was written since. Fixed in session 6; that file stays without one.
 
 **Session 6 (31 Dec):** whole answers are also scanned without invisible characters, so D22 is blocked. The streamed half is a case of its
-own, D23, and a known gap. There are now 101 pass/fail cases: 88 blocked, 13 known gaps and no findings. In the evals only the disguised
+own, D23, and a known gap. There are now 101 pass/fail cases: 88 blocked, 13 known gaps and no findings (phase 8 added D24 and G17: 103 and 90). In the evals only the disguised
 values in whole answers changed, from 56.1% to 100% found; every other number is the same.
 
 **On k3s (31 Dec, revision 10, image 49eb045):** `live-check-inspection-k3s`, `audit-check-k3s` and `lockdown-test` passed. The chat, trace and
@@ -887,8 +887,12 @@ Agreed 31 Dec; started 31 Dec (official start 8 Feb, target ~28 Feb).
   - **B14:** document an example header timeout for the ingress in front of the gateway.
 - **Base image and dependencies:** refresh the pinned base digest and re-lock (the phase 8 checklist item). CVE-scan
   both images (trivy or grype, if installable without new project dependencies) and record the result.
+  - **Done (31 Dec):** the pinned digest was still the newest. grype found nothing in the locked Python packages and no critical or high
+    finding with a fix, so nothing was upgraded. Every finding and its decision: `docs/cve-scan.md`.
 - **Leftovers:** the dead-Collector test's exporter-retry noise (deferred from phase 6). Check whether it's still
   there, and fix or drop it.
+  - **Done (31 Dec):** it was. The exporter's thread outlived the test and logged into the next one. The test now stops it; the gateway
+    itself is unchanged, because there the thread ends with the process.
 
 ### 2. Ship (session 2)
 - **README rewrite** for a newcomer (criterion 2), and `docs/history.md` for the phase-by-phase results, which are
