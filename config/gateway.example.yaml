@@ -61,7 +61,7 @@ inspection:
 #   address_key_env: AUDIT_ADDRESS_KEY   # env var with a secret (16+ characters) for the client-address hashes of refusals
 #                                    # without a tenant; not set = no hashes. Look an address up: python -m gateway.client_ref ADDRESS
 
-# MCP proxy (phase 6): POST /mcp/<server name>, MCP 2026-07-28 only. Clients use their gateway key. Not deployed yet.
+# MCP proxy (phase 6): POST /mcp/<server name>, MCP 2026-07-28 only. Clients use their gateway key.
 # mcp:
 #   allowed_origins: []              # browser origins that may call it, exact match; empty = none
 #   servers:
